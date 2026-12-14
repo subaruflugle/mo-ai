@@ -1,3 +1,4 @@
+import { APP_NAME } from '../lib/app-config.js';
 // Hand-written OpenAPI 3.0 description of the public `/v1` surface.
 //
 // Why a TypeScript module and not a raw `openapi.json`: the server ships three
@@ -17,13 +18,13 @@
 export const openapiSpec = {
   openapi: '3.0.3',
   info: {
-    title: 'FreeLLMAPI',
+    title: `${APP_NAME}`,
     version: '0.4.1',
     description:
       'OpenAI-compatible proxy that aggregates free LLM provider tiers behind a single /v1 endpoint. ' +
       'A router picks an available model per request and fails over when a provider is rate-limited. ' +
       'The gateway also speaks OpenAI Responses, Anthropic Messages, native Gemini, and Ollama wire formats.',
-    license: { name: 'MIT', url: 'https://github.com/tashfeenahmed/freellmapi/blob/main/LICENSE' },
+    license: { name: 'MIT', url: 'https://github.com/subaruflugle/mo-ai/blob/main/LICENSE' },
   },
   servers: [
     { url: '/', description: 'This proxy instance' },

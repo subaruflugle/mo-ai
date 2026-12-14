@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 import { imagePlacement, noVisionModelMessage } from '../../lib/vision-gate.js';
 
 const img = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } };

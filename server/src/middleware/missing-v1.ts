@@ -16,7 +16,7 @@ function hasApiCredential(req: Request): boolean {
  * (#1913).
  *
  * Clients such as Dyad treat the base URL as the full API root and append
- * `/models` and `/chat/completions` to it. FreeLLMAPI shows the bare origin in
+ * `/models` and `/chat/completions` to it. App shows the bare origin in
  * several places (the Claude Code quick start, the browser address bar), and
  * a user who pastes it without `/v1` got the dashboard's index.html with a
  * 200 for `GET /models` ("did not return valid JSON") and an HTML 404 for the

@@ -1,3 +1,4 @@
+import { APP_NAME } from '../../lib/app-config.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import type { Express } from 'express';
 import { createApp } from '../../app.js';
@@ -36,7 +37,7 @@ describe('OpenAPI docs routes', () => {
 
     const spec = JSON.parse(raw); // throws (fails the test) if not valid JSON
     expect(spec.openapi).toMatch(/^3\.0\./);
-    expect(spec.info?.title).toBe('FreeLLMAPI');
+    expect(spec.info?.title).toBe(`${APP_NAME}`);
     expect(Object.keys(spec.paths).length).toBeGreaterThan(0);
   });
 

@@ -1,3 +1,4 @@
+import { APP_NAME } from '@/lib/app-config'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, ArrowUpRight, CheckCircle2, CircleArrowUp, Info, Loader2, Store, X } from 'lucide-react'
 import { Dialog, DialogClose, DialogPopup, DialogTitle } from '@/components/ui/dialog'
@@ -27,7 +28,7 @@ function isNetworkError(message: string): boolean {
 }
 
 const DOCKER_COMMAND = 'docker compose pull && docker compose up -d'
-const SOURCE_COMMAND = 'git fetch https://github.com/tashfeenahmed/freellmapi.git main && git merge --ff-only FETCH_HEAD && npm ci && npm run build'
+const SOURCE_COMMAND = 'git fetch https://github.com/subaruflugle/mo-ai.git main && git merge --ff-only FETCH_HEAD && npm ci && npm run build'
 
 /**
  * The one place updates live: opened from the ⋯ menu or the update pill.
@@ -57,7 +58,7 @@ function UpdatesContent() {
   const desktop = useDesktopUpdater()
   const docker = useDockerUpdate()
   const shellVersion = typeof window !== 'undefined'
-    ? (window as { __FREEAPI_VERSION__?: string | null }).__FREEAPI_VERSION__ ?? null
+    ? (window as { __APP_VERSION__?: string | null }).__APP_VERSION__ ?? null
     : null
   const [result, setResult] = useState<CheckResult | null>(null)
   const [checking, setChecking] = useState(true)
@@ -140,7 +141,7 @@ function UpdatesContent() {
   // The server setting wins over the switch, so the switch cannot change anything.
   const checksOff = result?.status === 'disabled'
   const version = shellVersion ?? result?.version ?? serverVersion
-  const subtitle = version ? `FreeLLMAPI v${version}` : result?.localSha ? `FreeLLMAPI ${result.localSha}` : 'FreeLLMAPI'
+  const subtitle = version ? `${APP_NAME} v${version}` : result?.localSha ? `${APP_NAME} ${result.localSha}` : `${APP_NAME}`
   const releaseNotes = (
     <a href={RELEASES_URL} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-0.5 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">
       {t('updates.releaseNotes')}
@@ -298,7 +299,7 @@ function UpdatesContent() {
         }
         return <Status icon="info" title={t('settings.buildUnknown')} detail={releaseNotes} />
       case 'disabled':
-        // FREELLMAPI_UPDATE_CHECK=off: the server will not ask GitHub, so
+        // APP_UPDATE_CHECK=off: the server will not ask GitHub, so
         // there is no answer to give. Say why, not "not a git install".
         return (
           <Status icon="info" title={t('updates.checksOffTitle')} detail={t('updates.checksOffDetail')}>

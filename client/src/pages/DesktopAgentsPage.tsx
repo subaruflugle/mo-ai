@@ -21,7 +21,7 @@ const surfaces: Record<string, string> = {
 }
 
 export function desktopAgentBridge() {
-  return (window as Window & { __FREEAPI_AGENT_SETUP__?: AgentSetupBridge }).__FREEAPI_AGENT_SETUP__
+  return (window as Window & { __APP_AGENT_SETUP__?: AgentSetupBridge }).__APP_AGENT_SETUP__
 }
 
 function GatewayKey({ command }: { command?: string }) {
@@ -31,10 +31,10 @@ function GatewayKey({ command }: { command?: string }) {
     queryKey: ['api-key'], queryFn: () => apiFetch('/api/settings/api-key'), enabled: show,
   })
   const value = show && data ? data.apiKey : '••••••••••••'
-  const windows = (window as Window & { __FREEAPI_PLATFORM__?: string }).__FREEAPI_PLATFORM__ === 'win32'
+  const windows = (window as Window & { __APP_PLATFORM__?: string }).__APP_PLATFORM__ === 'win32'
   const quoted = windows ? value.replaceAll("'", "''") : value.replaceAll("'", "'\\''")
   const snippet = command
-    ? (windows ? '$env:FREELLMAPI_API_KEY = ' : 'export FREELLMAPI_API_KEY=') + "'" + quoted + "'\n" + command
+    ? (windows ? '$env:APP_API_KEY = ' : 'export APP_API_KEY=') + "'" + quoted + "'\n" + command
     : value
   return <div className="key-field">
     <code>{show && isError ? t('common.error') : snippet}</code>
@@ -114,7 +114,7 @@ function AgentCard({ tool, bridge, state, update, active, activate, seen }: {
         {seen && <p>{t('agents.seenRecently')}</p>}
         {(id === 'claude' || id === 'codex') && <p>{t(id === 'claude' ? 'search.agentsBadgeClaude' : 'search.agentsBadgeCodex')}</p>}
         <Files files={paths ?? []} />
-        <code className="value">npx freellmapi {tool.command} --url {origin}</code>
+        <code className="value">npx app {tool.command} --url {origin}</code>
         {saved && <button className="subbutton" disabled={busy} onClick={connect}>{t('common.apply')}</button>} {docs}
       </>}
       {panel === 'quit' && <p>{t('agents.connect.quit')}</p>}

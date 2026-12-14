@@ -34,7 +34,7 @@ let dbPath: string;
 /** A real on-disk DB with the production schema, seeded under the OLD key. */
 function seedTempDb(): void {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotate-cli-'));
-  dbPath = path.join(tmpDir, 'freeapi.db');
+  dbPath = path.join(tmpDir, 'app.db');
 
   // Set before initDb so crypto.ts takes the env key and never writes a
   // .encryption-key file next to the temp DB.
@@ -78,7 +78,7 @@ function runScript(args: string[], extraEnv: Record<string, string> = {}): { sta
   // --old-key has to carry the whole story.
   const env: NodeJS.ProcessEnv = { ...process.env, ...extraEnv };
   delete env.ENCRYPTION_KEY;
-  if (!('FREEAPI_DB_PATH' in extraEnv)) delete env.FREEAPI_DB_PATH;
+  if (!('APP_DB_PATH' in extraEnv)) delete env.APP_DB_PATH;
   const res = spawnSync(process.execPath, [TSX_CLI, SCRIPT, ...args], { encoding: 'utf8', env });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
@@ -147,15 +147,15 @@ describe('rotate-encryption-key CLI (end to end)', () => {
     try {
       const run = runScript(['--old-key', OLD_HEX, '--new-key', NEW_HEX, '--db', dbPath]);
       expect(run.status).toBe(1);
-      expect(run.stderr).toMatch(/Stop the FreeLLMAPI server first/);
+      expect(run.stderr).toMatch(/Stop the App server first/);
     } finally {
       live.close?.();
     }
     expect(readSecrets()).toEqual(before);
   }, 60_000);
 
-  it('rotates the database FREEAPI_DB_PATH points at when --db is omitted', () => {
-    const run = runScript(['--old-key', OLD_HEX, '--new-key', NEW_HEX], { FREEAPI_DB_PATH: dbPath });
+  it('rotates the database APP_DB_PATH points at when --db is omitted', () => {
+    const run = runScript(['--old-key', OLD_HEX, '--new-key', NEW_HEX], { APP_DB_PATH: dbPath });
     expect(run.stderr).toBe('');
     expect(run.status).toBe(0);
     expect(decryptWith(NEW_KEY, ...readSecrets().key)).toBe(API_KEY_SECRET);

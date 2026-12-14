@@ -1,4 +1,4 @@
-import type { ChatCompletionChunk, ChatCompletionResponse, ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatCompletionChunk, ChatCompletionResponse, ChatMessage } from '@app/shared/types.js';
 import type { CompletionOptions, KeyValidationResult } from './base.js';
 import { providerRequestError } from './base.js';
 import type { QuotaObservationContext } from '../services/provider-quota.js';

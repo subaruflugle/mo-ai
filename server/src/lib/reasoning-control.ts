@@ -17,7 +17,7 @@
 // provider default alone. A family missing from this table costs a hidden
 // control, never a broken request.
 
-import type { Platform } from '@freellmapi/shared/types.js';
+import type { Platform } from '@app/shared/types.js';
 import { PLATFORM_PARAM_POLICIES } from './sampling-params.js';
 import { geminiReasoningControl, type ReasoningControl, type ReasoningControlEffort } from './gemini-thinking.js';
 

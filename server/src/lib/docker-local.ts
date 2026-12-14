@@ -12,8 +12,8 @@ import { isLoopbackAddress } from './loopback.js';
 // This module decides that case. It is used ONLY by POST /api/auth/setup (and
 // the boot log that describes it); every other loopback check keeps using
 // isLoopbackRequest. All of these must hold:
-//  - FREELLMAPI_INSTALL_METHOD=docker (set by the official image).
-//  - FREELLMAPI_HOST_BIND, which docker-compose.yml sets from the same HOST_BIND
+//  - APP_INSTALL_METHOD=docker (set by the official image).
+//  - APP_HOST_BIND, which docker-compose.yml sets from the same HOST_BIND
 //    it publishes the port on, is a loopback address. Missing (plain
 //    `docker run`, an older compose file), 0.0.0.0 or a LAN address: no.
 //  - The socket peer is the container's default gateway, which is what
@@ -69,8 +69,8 @@ const unbracket = (value: string): string => {
 // The compose file publishes on 127.0.0.0/8 or ::1 (also written [::1]).
 // `localhost` is not accepted because compose itself rejects it.
 export function isLocalOnlyDockerInstall(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.FREELLMAPI_INSTALL_METHOD !== 'docker') return false;
-  const bind = env.FREELLMAPI_HOST_BIND;
+  if (env.APP_INSTALL_METHOD !== 'docker') return false;
+  const bind = env.APP_HOST_BIND;
   if (!bind) return false;
   return isLoopbackAddress(unbracket(bind));
 }

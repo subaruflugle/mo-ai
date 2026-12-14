@@ -13,7 +13,7 @@ import { mintDashboardToken } from '../helpers/auth.js';
 // Custom decision endpoints in the System One format (#2148), against a fake
 // upstream on a real localhost port.
 //
-// The System One shape here is the one FreeLLMAPI serves on /v1/systemone
+// The System One shape here is the one App serves on /v1/systemone
 // (routes/proxy.ts): { model, state, questions: { id: { type, instructions,
 // criteria } } } in, { model, answers: { id: typed answer }, usage } out. The
 // answer shapes match the llama.cpp server README and Ollama's API docs.
@@ -356,7 +356,7 @@ describe('custom decision endpoints: System One format (#2148)', () => {
     const server = app.listen(0, '127.0.0.1');
     if (!server.listening) await new Promise<void>(resolve => server.once('listening', () => resolve()));
     const form = new FormData();
-    form.append('file', new Blob([JSON.stringify(exported.body)], { type: 'application/json' }), 'freellmapi-keys.json');
+    form.append('file', new Blob([JSON.stringify(exported.body)], { type: 'application/json' }), 'app-keys.json');
     const imported = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/keys/import`, {
       method: 'POST', headers: { Authorization: `Bearer ${dashToken}` }, body: form,
     });

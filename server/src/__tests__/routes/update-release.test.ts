@@ -1,3 +1,4 @@
+import { APP_NAME } from '../../lib/app-config.js';
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import express from 'express';
 import type { Express } from 'express';
@@ -8,8 +9,8 @@ import { createUpdateRouter, UPDATE_CHECK_SETTING } from '../../routes/update.js
 import { mintDashboardToken } from '../helpers/auth.js';
 
 const NOW = Date.parse('2026-08-09T14:00:00.000Z');
-const RELEASE_URL = 'https://api.github.com/repos/tashfeenahmed/freellmapi/releases/latest';
-const RELEASES_PAGE = 'https://github.com/tashfeenahmed/freellmapi/releases';
+const RELEASE_URL = 'https://api.github.com/repos/subaruflugle/mo-ai/releases/latest';
+const RELEASES_PAGE = 'https://github.com/subaruflugle/mo-ai/releases';
 
 function httpGet(app: Express, path: string): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
@@ -43,7 +44,7 @@ function response(body: unknown, status = 200): Response {
 function releaseBody(overrides: Record<string, unknown> = {}) {
   return {
     tag_name: 'v0.7.0',
-    name: 'FreeLLMAPI v0.7.0',
+    name: `${APP_NAME} v0.7.0`,
     body: '## What changed\n- Routing fixes',
     html_url: `${RELEASES_PAGE}/tag/v0.7.0`,
     published_at: '2026-08-08T09:30:00Z',
@@ -155,7 +156,7 @@ describe('GET /api/update/release', () => {
   it('stays disabled when the deployment kill switch is set, opt-in or not', async () => {
     const fetchMock = vi.fn();
     const { app } = createTestApp({
-      env: { FREELLMAPI_UPDATE_CHECK: 'off' },
+      env: { APP_UPDATE_CHECK: 'off' },
       fetch: fetchMock,
       autoCheckEnabled: () => true,
     });

@@ -1,0 +1,56 @@
+name: Build Android APK
+
+# Builds an installable APK. The app name comes from app.config.json
+# (or the optional "App name" input / APP_NAME repo variable).
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: 'App name (leave empty to use app.config.json)'
+        required: false
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - 'client/**'
+      - 'shared/**'
+      - 'app.config.json'
+      - 'scripts/set-app-name.mjs'
+      - '.github/workflows/android-apk.yml'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      APP_NAME: ${{ inputs.app_name || vars.APP_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app and sync into Android project
+        run: npm run android:sync
+
+      - name: Build APK
+        working-directory: client/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-apk
+          path: client/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

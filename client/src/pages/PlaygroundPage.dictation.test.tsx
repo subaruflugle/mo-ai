@@ -46,8 +46,8 @@ afterEach(() => {
 
 async function openPlayground(platform: string | undefined, models?: TranscriptionModelRow[]) {
   if (platform) {
-    vi.stubGlobal('__FREEAPI_DESKTOP__', true)
-    vi.stubGlobal('__FREEAPI_PLATFORM__', platform)
+    vi.stubGlobal('__APP_DESKTOP__', true)
+    vi.stubGlobal('__APP_PLATFORM__', platform)
   }
   if (models) client.setQueryData(['media'], { models })
   await act(async () => root.render(

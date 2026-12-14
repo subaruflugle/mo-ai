@@ -76,7 +76,7 @@ afterEach(async () => {
   globalThis.fetch = realFetch;
   vi.restoreAllMocks();
   await new Promise<void>((resolve, reject) => server.close(err => (err ? reject(err) : resolve())));
-  delete process.env.FREEAPI_BLOCK_PRIVATE_PROVIDER_URLS;
+  delete process.env.APP_BLOCK_PRIVATE_PROVIDER_URLS;
 });
 
 describe('image edits: validation', () => {
@@ -111,7 +111,7 @@ describe('image edits: caller-supplied URLs', () => {
     ['loopback', '127.0.0.1'],
     ['RFC1918 private', '10.0.0.5'],
     ['link-local', '169.254.10.10'],
-  ])('refuses a URL that resolves to a %s address, even without FREEAPI_BLOCK_PRIVATE_PROVIDER_URLS', async (_label, address) => {
+  ])('refuses a URL that resolves to a %s address, even without APP_BLOCK_PRIVATE_PROVIDER_URLS', async (_label, address) => {
     vi.restoreAllMocks();
     vi.spyOn(dns.promises, 'lookup').mockResolvedValue([{ address, family: 4 }] as any);
     addCloudflareFlux2(); addKey('cloudflare', 'acct:tok');

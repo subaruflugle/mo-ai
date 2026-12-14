@@ -43,7 +43,7 @@ beforeAll(() => {
 })
 
 beforeEach(() => {
-  localStorage.setItem('freellmapi.routingMoreOptions.collapsed', '0')
+  localStorage.setItem('app.routingMoreOptions.collapsed', '0')
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)

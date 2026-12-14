@@ -67,14 +67,14 @@ describe('backup scheduler local day (#1888)', () => {
 
   beforeAll(() => {
     process.env.ENCRYPTION_KEY = '0'.repeat(64);
-    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freeapi-backup-day-'));
-    process.env.FREEAPI_DB_PATH = path.join(dataDir, 'freeapi.db');
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-backup-day-'));
+    process.env.APP_DB_PATH = path.join(dataDir, 'app.db');
     initDb(':memory:');
   });
 
   afterAll(() => {
     restoreTz();
-    delete process.env.FREEAPI_DB_PATH;
+    delete process.env.APP_DB_PATH;
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 

@@ -1,4 +1,4 @@
-import type { ChatCompletionChunk, ChatCompletionResponse } from '@freellmapi/shared/types.js';
+import type { ChatCompletionChunk, ChatCompletionResponse } from '@app/shared/types.js';
 import { BaseProvider, providerHttpError, type KeyValidationResult } from './base.js';
 
 export const APIFY_ORIGIN = 'https://api.apify.com';

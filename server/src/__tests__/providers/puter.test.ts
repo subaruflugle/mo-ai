@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import type {ChatCompletionChunk} from '@freellmapi/shared/types.js';
+import type {ChatCompletionChunk} from '@app/shared/types.js';
 import {classifyAttemptError} from '../../lib/fallback-loop.js';
 import {isClientAbortError,isRetryableError,newClientAbortError} from '../../lib/error-classify.js';
 import {PuterProvider} from '../../providers/puter.js';

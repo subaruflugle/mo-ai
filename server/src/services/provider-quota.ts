@@ -9,7 +9,7 @@ import type {
   QuotaResetStrategy,
   ProviderQuotaObservation,
   ProviderQuotaState,
-} from '@freellmapi/shared/types.js';
+} from '@app/shared/types.js';
 
 export interface QuotaObservationContext {
   platform: Platform;

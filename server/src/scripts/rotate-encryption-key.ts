@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { APP_NAME } from '../lib/app-config.js';
 /**
  * rotate-encryption-key — re-encrypt every stored secret under a new
  * ENCRYPTION_KEY without losing a single value.
@@ -32,7 +33,7 @@
  *
  *   --old-key  the current key (hex, 64 chars). Falls back to ENCRYPTION_KEY.
  *   --new-key  the key to rotate to (hex, 64 chars). Required.
- *   --db       SQLite path (default: FREEAPI_DB_PATH, else the server's data/freeapi.db).
+ *   --db       SQLite path (default: APP_DB_PATH, else the server's data/app.db).
  *   --dry-run  decrypt + print every affected row WITHOUT writing anything.
  *
  * Exits 0 on success (or a clean dry run), 1 on any decrypt/validation error.
@@ -51,7 +52,7 @@ const KEY_HEX_LEN = 64;
 const AUTH_TAG_BYTES = 16;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_DB = path.resolve(__dirname, '../../data/freeapi.db');
+const DEFAULT_DB = path.resolve(__dirname, '../../data/app.db');
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -271,8 +272,8 @@ function main(): void {
   const oldKeyHex = arg('old-key') ?? process.env.ENCRYPTION_KEY;
   const newKeyHex = arg('new-key');
   // Same resolution as the server's getDefaultDbPath(): an install that moved
-  // its database with FREEAPI_DB_PATH must not get a stale default rotated.
-  const dbPath = arg('db') ?? (process.env.FREEAPI_DB_PATH?.trim() || DEFAULT_DB);
+  // its database with APP_DB_PATH must not get a stale default rotated.
+  const dbPath = arg('db') ?? (process.env.APP_DB_PATH?.trim() || DEFAULT_DB);
   const dryRun = flag('dry-run');
 
   if (!oldKeyHex) {
@@ -305,7 +306,7 @@ function main(): void {
         db.exec('BEGIN EXCLUSIVE');
       } catch (err) {
         if ((err as { code?: string }).code !== 'SQLITE_BUSY') throw err;
-        console.error(`error: another process has ${dbPath} open. Stop the FreeLLMAPI server first; nothing was written.`);
+        console.error(`error: another process has ${dbPath} open. Stop the ${APP_NAME} server first; nothing was written.`);
         process.exit(1);
       }
     }

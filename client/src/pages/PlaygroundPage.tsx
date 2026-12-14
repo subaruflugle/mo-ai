@@ -255,11 +255,11 @@ function initialRailOpen(key: string): boolean {
 }
 
 function systemDictationHintKey(models: TranscriptionModelRow[] | undefined) {
-  const desktop = window as Window & { __FREEAPI_DESKTOP__?: boolean; __FREEAPI_PLATFORM__?: string }
+  const desktop = window as Window & { __APP_DESKTOP__?: boolean; __APP_PLATFORM__?: string }
   // Wait for the catalog. A keyed provider with disabled models still uses the model setup flow.
-  if (!desktop.__FREEAPI_DESKTOP__ || !models || models.some(m => m.modality === 'transcription' && m.keyCount > 0)) return
-  if (desktop.__FREEAPI_PLATFORM__ === 'darwin') return 'playground.dictationMacShortcut'
-  if (desktop.__FREEAPI_PLATFORM__ === 'win32') return 'playground.dictationWindowsShortcut'
+  if (!desktop.__APP_DESKTOP__ || !models || models.some(m => m.modality === 'transcription' && m.keyCount > 0)) return
+  if (desktop.__APP_PLATFORM__ === 'darwin') return 'playground.dictationMacShortcut'
+  if (desktop.__APP_PLATFORM__ === 'win32') return 'playground.dictationWindowsShortcut'
 }
 
 export default function PlaygroundPage() {

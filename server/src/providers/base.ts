@@ -6,7 +6,7 @@ import type {
   ChatToolChoice,
   KeyCheckUnavailableReason,
   Platform,
-} from '@freellmapi/shared/types.js';
+} from '@app/shared/types.js';
 import type { QuotaObservationContext } from '../services/provider-quota.js';
 import type { ExtendedSamplingOptions } from '../lib/sampling-params.js';
 import { proxyFetch } from '../lib/proxy.js';

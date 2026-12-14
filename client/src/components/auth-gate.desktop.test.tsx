@@ -1,3 +1,4 @@
+import { APP_NAME } from '@/lib/app-config'
 // @vitest-environment jsdom
 //
 // The desktop shell signs the dashboard in as a hidden machine account whose
@@ -14,12 +15,12 @@ import { I18nProvider } from '@/i18n'
 import { AuthGate } from './auth-gate'
 
 type DesktopWindow = Window & {
-  __FREEAPI_DESKTOP__?: boolean
-  __FREEAPI_SESSION__?: () => Promise<string>
+  __APP_DESKTOP__?: boolean
+  __APP_SESSION__?: () => Promise<string>
 }
 
 const FRESH = 'fresh-session-token'
-const TOKEN_KEY = 'freellmapi_dashboard_token'
+const TOKEN_KEY = 'app_dashboard_token'
 
 let root: Root
 let container: HTMLDivElement
@@ -76,8 +77,8 @@ afterEach(() => {
   localStorage.clear()
   vi.unstubAllGlobals()
   const w = window as DesktopWindow
-  delete w.__FREEAPI_DESKTOP__
-  delete w.__FREEAPI_SESSION__
+  delete w.__APP_DESKTOP__
+  delete w.__APP_SESSION__
 })
 
 const passwordField = () => container.querySelector('input[type="password"]')
@@ -85,12 +86,12 @@ const passwordField = () => container.querySelector('input[type="password"]')
 describe('AuthGate inside the desktop shell', () => {
   it('replaces a rejected session through the shell and never shows the login form', async () => {
     const w = window as DesktopWindow
-    w.__FREEAPI_DESKTOP__ = true
+    w.__APP_DESKTOP__ = true
     const bridge = vi.fn(async () => {
       accepted.add(FRESH)
       return FRESH
     })
-    w.__FREEAPI_SESSION__ = bridge
+    w.__APP_SESSION__ = bridge
 
     mount()
     await flush()
@@ -104,9 +105,9 @@ describe('AuthGate inside the desktop shell', () => {
 
   it('shows the recovery message, not a password prompt, when the fresh session is rejected too', async () => {
     const w = window as DesktopWindow
-    w.__FREEAPI_DESKTOP__ = true
+    w.__APP_DESKTOP__ = true
     const bridge = vi.fn(async () => 'still-rejected')
-    w.__FREEAPI_SESSION__ = bridge
+    w.__APP_SESSION__ = bridge
 
     mount()
     await flush()
@@ -114,15 +115,15 @@ describe('AuthGate inside the desktop shell', () => {
     expect(bridge).toHaveBeenCalledTimes(1)
     expect(passwordField()).toBeNull()
     expect(container.querySelector('[data-testid="app"]')).toBeNull()
-    expect(container.textContent).toContain('Quit FreeLLMAPI and open it again')
+    expect(container.textContent).toContain(`Quit ${APP_NAME} and open it again`)
   })
 
   // The recovery message is the whole screen: a screen reader that has already
   // announced "loading" must be told the wait ended in a failure.
   it('announces the recovery message as an alert', async () => {
     const w = window as DesktopWindow
-    w.__FREEAPI_DESKTOP__ = true
-    w.__FREEAPI_SESSION__ = vi.fn(async () => 'still-rejected')
+    w.__APP_DESKTOP__ = true
+    w.__APP_SESSION__ = vi.fn(async () => 'still-rejected')
 
     mount()
     await flush()

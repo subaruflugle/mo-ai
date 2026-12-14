@@ -136,7 +136,7 @@ async function startMockIdp(): Promise<void> {
       const idPayload: Record<string, unknown> = {
         iss: idpIssuer,
         sub: entry.claims.sub,
-        aud: process.env.OIDC_CLIENT_ID || 'freellmapi-test',
+        aud: process.env.OIDC_CLIENT_ID || 'app-test',
         iat: nowSec,
         exp: nowSec + 300,
         auth_time: nowSec,
@@ -250,7 +250,7 @@ describe('OIDC dashboard authentication (#2008)', () => {
 
   it('fails closed on auto-provisioning when no allowlist and no allowAnyUser is set', async () => {
     process.env.OIDC_ISSUER_URL = idpIssuer;
-    process.env.OIDC_CLIENT_ID = 'freellmapi-test';
+    process.env.OIDC_CLIENT_ID = 'app-test';
     process.env.OIDC_AUTO_PROVISION = 'true';
 
     const status = await (await fetch(`${appOrigin}/api/auth/status`)).json() as { oidc: { enabled: boolean; canAutoProvision: boolean } };
@@ -264,7 +264,7 @@ describe('OIDC dashboard authentication (#2008)', () => {
 
   it('completes Authorization Code + PKCE login, provisions a passwordless user, and enforces single-use code exchange', async () => {
     process.env.OIDC_ISSUER_URL = idpIssuer;
-    process.env.OIDC_CLIENT_ID = 'freellmapi-test';
+    process.env.OIDC_CLIENT_ID = 'app-test';
     process.env.OIDC_PROVIDER_NAME = 'Authentik';
     process.env.OIDC_ALLOWED_EMAILS = 'admin@example.com';
 
@@ -315,7 +315,7 @@ describe('OIDC dashboard authentication (#2008)', () => {
 
   it('rejects unverified emails and non-allowlisted users, and supports UserInfo group allowlists', async () => {
     process.env.OIDC_ISSUER_URL = idpIssuer;
-    process.env.OIDC_CLIENT_ID = 'freellmapi-test';
+    process.env.OIDC_CLIENT_ID = 'app-test';
     process.env.OIDC_ALLOWED_EMAILS = 'admin@example.com';
 
     nextClaims = { sub: 'sub-unverified', email: 'admin@example.com', email_verified: false };
@@ -326,12 +326,12 @@ describe('OIDC dashboard authentication (#2008)', () => {
 
     // Group allowlist pulled via UserInfo fallback.
     delete process.env.OIDC_ALLOWED_EMAILS;
-    process.env.OIDC_ALLOWED_GROUPS = 'freellmapi-admins';
+    process.env.OIDC_ALLOWED_GROUPS = 'app-admins';
     nextClaims = {
       sub: 'sub-group-user',
       email: 'ops@example.com',
       email_verified: true,
-      groups: ['developers', 'freellmapi-admins'],
+      groups: ['developers', 'app-admins'],
       groupsOnlyInUserInfo: true,
     };
     expect((await runBrowserOidcFlow()).location).toMatch(/^\/#oidc_code=/);
@@ -339,7 +339,7 @@ describe('OIDC dashboard authentication (#2008)', () => {
 
   it('rejects callback with missing or mismatched CSRF state cookie', async () => {
     process.env.OIDC_ISSUER_URL = idpIssuer;
-    process.env.OIDC_CLIENT_ID = 'freellmapi-test';
+    process.env.OIDC_CLIENT_ID = 'app-test';
     process.env.OIDC_ALLOWED_EMAILS = 'admin@example.com';
 
     const loginRes = await fetch(`${appOrigin}/api/auth/oidc/login`, { redirect: 'manual' });
@@ -355,7 +355,7 @@ describe('OIDC dashboard authentication (#2008)', () => {
   it('links to an existing local password account by verified email and respects OIDC_DISABLE_PASSWORD_LOGIN', async () => {
     createUser('admin@example.com', 'local-pass-123');
     process.env.OIDC_ISSUER_URL = idpIssuer;
-    process.env.OIDC_CLIENT_ID = 'freellmapi-test';
+    process.env.OIDC_CLIENT_ID = 'app-test';
     process.env.OIDC_ALLOWED_EMAILS = 'admin@example.com';
     process.env.OIDC_DISABLE_PASSWORD_LOGIN = 'true';
 
@@ -387,7 +387,7 @@ describe('OIDC dashboard authentication (#2008)', () => {
 
   it('gates plaintext key reveal and export behind OIDC step-up re-auth for passwordless users', async () => {
     process.env.OIDC_ISSUER_URL = idpIssuer;
-    process.env.OIDC_CLIENT_ID = 'freellmapi-test';
+    process.env.OIDC_CLIENT_ID = 'app-test';
     process.env.OIDC_ALLOWED_EMAILS = 'admin@example.com';
 
     const { encrypted, iv, authTag } = encrypt('sk-live-secret-value');
@@ -447,11 +447,11 @@ describe('OIDC dashboard authentication (#2008)', () => {
     expect(await exportAfter.text()).toContain('sk-live-secret-value');
   });
 
-  it('supports configuring OIDC via declarative config (FREEAPI_CONFIG_JSON)', async () => {
+  it('supports configuring OIDC via declarative config (APP_CONFIG_JSON)', async () => {
     const applied = applyDeclarativeConfig({
       oidc: {
         issuerUrl: idpIssuer,
-        clientId: 'freellmapi-test',
+        clientId: 'app-test',
         providerName: 'Pocket ID',
         allowedEmails: ['admin@example.com'],
       },

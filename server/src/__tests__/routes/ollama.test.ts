@@ -1,3 +1,4 @@
+import { APP_NAME } from '../../lib/app-config.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Express } from 'express';
 import { createApp } from '../../app.js';
@@ -389,7 +390,7 @@ describe('Ollama emulation', () => {
         {
           role: 'tool',
           tool_name: 'read_file',
-          content: '# FreeLLMAPI',
+          content: `# ${APP_NAME}`,
         },
       ],
     });

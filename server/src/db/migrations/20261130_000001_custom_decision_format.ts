@@ -7,7 +7,7 @@
 // POST {base_url}/decide with { model, prompt, choices, context }. Most
 // self-hosted decision servers (llama.cpp, Ollama, LM Studio, LiteLLM) serve
 // the System One shape at POST {base_url}/systemone instead, the same shape
-// FreeLLMAPI itself serves on /v1/systemone.
+// App itself serves on /v1/systemone.
 //
 // This column stores the operator's choice per custom decision row:
 //   NULL / 'decide' - POST {base_url}/decide, the behaviour every existing

@@ -45,8 +45,8 @@ describe('declarative config: keyless custom providers (#2271)', () => {
   });
 
   beforeEach(() => {
-    delete process.env.FREEAPI_CONFIG_JSON;
-    delete process.env.FREEAPI_CONFIG_PATH;
+    delete process.env.APP_CONFIG_JSON;
+    delete process.env.APP_CONFIG_PATH;
     const db = getDb();
     db.prepare("DELETE FROM fallback_config WHERE model_db_id IN (SELECT id FROM models WHERE platform = 'custom')").run();
     db.prepare("DELETE FROM profile_models WHERE model_db_id IN (SELECT id FROM models WHERE platform = 'custom')").run();
@@ -57,11 +57,11 @@ describe('declarative config: keyless custom providers (#2271)', () => {
 
   afterEach(() => {
     warn.mockRestore();
-    delete process.env.FREEAPI_CONFIG_JSON;
+    delete process.env.APP_CONFIG_JSON;
   });
 
   it('boots with the install guide example and stores the no-key sentinel', () => {
-    process.env.FREEAPI_CONFIG_JSON = JSON.stringify(DOC_EXAMPLE);
+    process.env.APP_CONFIG_JSON = JSON.stringify(DOC_EXAMPLE);
     const result = applyDeclarativeConfigFromEnv();
     expect(result.customModels).toBe(1);
     expect(result.warnings).toEqual([]);
@@ -158,13 +158,13 @@ describe('declarative config: entries that cannot apply are skipped at boot (#22
 
   afterEach(() => {
     warn.mockRestore();
-    delete process.env.FREEAPI_CONFIG_JSON;
+    delete process.env.APP_CONFIG_JSON;
   });
 
   it('skips a keys entry for a platform this build does not know, and applies the rest', () => {
     // A provider can leave the catalog in a later release; a config that named
     // it must not stop the upgraded server from starting (same class as #600).
-    process.env.FREEAPI_CONFIG_JSON = JSON.stringify({
+    process.env.APP_CONFIG_JSON = JSON.stringify({
       keys: [
         { platform: 'retired-provider', key: 'x' },
         { platform: 'groq', key: 'gsk_config_key', label: 'config' },
@@ -192,7 +192,7 @@ describe('declarative config: entries that cannot apply are skipped at boot (#22
     applyDeclarativeConfig({ customProviders: [{ baseUrl: RELAY_B, apiKey: 'sk-b', models: ['shared-model'] }] });
 
     // Boot 2: the same config is now ambiguous. It must warn, not throw.
-    process.env.FREEAPI_CONFIG_JSON = JSON.stringify(config);
+    process.env.APP_CONFIG_JSON = JSON.stringify(config);
     const result = applyDeclarativeConfigFromEnv();
     expect(result.models).toBe(0);
     expect(result.fallback).toBe(0);
@@ -227,7 +227,7 @@ describe('declarative config: entries that cannot apply are skipped at boot (#22
   });
 
   it('malformed JSON still stops the apply loudly', () => {
-    process.env.FREEAPI_CONFIG_JSON = '{ not json';
+    process.env.APP_CONFIG_JSON = '{ not json';
     expect(() => applyDeclarativeConfigFromEnv()).toThrow();
   });
 });

@@ -1,5 +1,5 @@
 /**
- * export-catalog — build the signed catalog product from the live freeapi DB.
+ * export-catalog — build the signed catalog product from the live app DB.
  *
  * This is the single source of truth pipeline: every model and its resolved
  * quirks come straight out of the same SQLite DB the router uses, so the
@@ -12,7 +12,7 @@
  *                                     [--version <YYYY.MM.DD>] [--tier live|monthly]
  *                                     [--stdout]
  *
- * Defaults: reads the server's data/freeapi.db, writes the suite's
+ * Defaults: reads the server's data/app.db, writes the suite's
  * catalog/data/catalog.live.json. The catalog server signs it separately
  * (catalog/src/scripts/sign-catalog.ts) so the signature covers the exact
  * bytes served.
@@ -26,7 +26,7 @@ import { getAllProviders } from '../providers/index.js';
 import { resolveQuirksByModel, quirkKey, listQuirkDefinitions } from '../services/quirks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SUITE_ROOT = path.resolve(__dirname, '../../../..'); // freeapi/server/src/scripts -> suite root
+const SUITE_ROOT = path.resolve(__dirname, '../../../..'); // app/server/src/scripts -> suite root
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);

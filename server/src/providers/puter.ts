@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ChatCompletionChunk, ChatCompletionResponse, ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatCompletionChunk, ChatCompletionResponse, ChatMessage } from '@app/shared/types.js';
 import { BaseProvider, providerHttpError, type CompletionOptions } from './base.js';
 
 // Wire IDs only. No route is discovered or enabled without the signed catalog.

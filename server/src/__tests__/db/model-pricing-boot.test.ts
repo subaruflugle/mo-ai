@@ -47,7 +47,7 @@ function priceOf(db: Awaited<ReturnType<typeof boot>>, platform: string, modelId
 
 describe('paid-equivalent pricing on boot (#2243)', () => {
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freellmapi-pricing-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'app-pricing-'));
     process.env.ENCRYPTION_KEY = 'd'.repeat(64);
   });
 
@@ -59,7 +59,7 @@ describe('paid-equivalent pricing on boot (#2243)', () => {
   });
 
   it('refreshes a stale stored price from the map on the next boot', async () => {
-    const dbPath = path.join(tempDir!, 'freeapi.db');
+    const dbPath = path.join(tempDir!, 'app.db');
     const first = await boot(dbPath);
     const target = pricedSeededRow(first);
     expect(priceOf(first, target.platform, target.modelId)).toEqual({ input: target.input, output: target.output });
@@ -76,7 +76,7 @@ describe('paid-equivalent pricing on boot (#2243)', () => {
   });
 
   it('fills a price the map gained after the install first booted', async () => {
-    const dbPath = path.join(tempDir!, 'freeapi.db');
+    const dbPath = path.join(tempDir!, 'app.db');
     const first = await boot(dbPath);
     const target = pricedSeededRow(first);
     first.prepare('UPDATE models SET paid_input_per_m = NULL, paid_output_per_m = NULL WHERE platform = ? AND model_id = ?')
@@ -89,7 +89,7 @@ describe('paid-equivalent pricing on boot (#2243)', () => {
   });
 
   it('also refreshes on a dev boot, where migrations are run separately', async () => {
-    const dbPath = path.join(tempDir!, 'freeapi.db');
+    const dbPath = path.join(tempDir!, 'app.db');
     const first = await boot(dbPath);
     const target = pricedSeededRow(first);
     first.prepare('UPDATE models SET paid_input_per_m = 99, paid_output_per_m = 99 WHERE platform = ? AND model_id = ?')
@@ -102,7 +102,7 @@ describe('paid-equivalent pricing on boot (#2243)', () => {
   });
 
   it('leaves models the map does not list alone (custom relays, new catalog models)', async () => {
-    const dbPath = path.join(tempDir!, 'freeapi.db');
+    const dbPath = path.join(tempDir!, 'app.db');
     const first = await boot(dbPath);
     first.prepare(`
       INSERT INTO models (platform, model_id, display_name, intelligence_rank, speed_rank, paid_input_per_m, paid_output_per_m, source)

@@ -17,10 +17,10 @@ const _code = createOneTimeCode();
 // Mint a fresh code and log it prominently. Call once at boot when there are
 // zero accounts. Returns the code (handy for tests).
 //
-// In the official Docker image (FREELLMAPI_INSTALL_METHOD=docker, set in the
+// In the official Docker image (APP_INSTALL_METHOD=docker, set in the
 // Dockerfile) a browser on the host reaches the container through the
 // published port from a bridge address, not loopback. When compose publishes
-// the port on the host's loopback only (FREELLMAPI_HOST_BIND, the default),
+// the port on the host's loopback only (APP_HOST_BIND, the default),
 // that browser still needs no code (lib/docker-local.ts). With any other bind,
 // or none known, every browser needs it and the log says so.
 // Keep the "First-run setup code: <code>" line as is: docs and users grep it.
@@ -31,11 +31,11 @@ export function generateSetupCode(): string {
   if (isLocalOnlyDockerInstall()) {
     console.log('  A browser on this machine can create the first account without it.');
     console.log('  From any other device, enter this code in the dashboard.');
-    console.log('  To see it again: docker compose logs freellmapi');
-  } else if (process.env.FREELLMAPI_INSTALL_METHOD === 'docker') {
+    console.log('  To see it again: docker compose logs app');
+  } else if (process.env.APP_INSTALL_METHOD === 'docker') {
     console.log('  Enter this code in the dashboard to create the first account.');
     console.log('  In Docker every browser needs it, even one on this machine.');
-    console.log('  To see it again: docker compose logs freellmapi');
+    console.log('  To see it again: docker compose logs app');
   } else {
     console.log('  A browser on this machine can finish setup without it. From any');
     console.log('  other device, enter this code to create the first account.');

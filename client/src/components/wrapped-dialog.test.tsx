@@ -82,7 +82,7 @@ describe('WrappedDialog', () => {
   it('lists what is sent and sends only on the button', async () => {
     routeApi(() => Promise.reject(new Error('unexpected')), {
       post: {
-        video: { id: 'AbCdEf123456', shareUrl: 'https://freellmapi.co/wrapped/AbCdEf123456', ownerUrl: 'https://freellmapi.co/wrapped/AbCdEf123456#key=k', expiresAt: '2027-01-07T00:00:00.000Z', createdAt: '2026-12-08T00:00:00.000Z' },
+        video: { id: 'AbCdEf123456', shareUrl: 'https://example.invalid/wrapped/AbCdEf123456', ownerUrl: 'https://example.invalid/wrapped/AbCdEf123456#key=k', expiresAt: '2027-01-07T00:00:00.000Z', createdAt: '2026-12-08T00:00:00.000Z' },
         status: 'queued', position: 3, etaSeconds: 1800,
       },
     })
@@ -103,13 +103,13 @@ describe('WrappedDialog', () => {
     await flush()
     expect(apiFetch).toHaveBeenCalledWith('/api/analytics/wrapped/video', expect.objectContaining({ method: 'POST' }))
     expect(document.body.textContent).toContain('#3 in line. About 30 min.')
-    expect(document.body.textContent).toContain('https://freellmapi.co/wrapped/AbCdEf123456')
+    expect(document.body.textContent).toContain('https://example.invalid/wrapped/AbCdEf123456')
     const open = document.body.querySelector('a[href*="#key="]')
     expect(open?.textContent).toContain('Open my Wrapped')
   })
 
   it('video tab shows the existing link when this install already made one', async () => {
-    const video = { id: 'AbCdEf123456', shareUrl: 'https://freellmapi.co/wrapped/AbCdEf123456', ownerUrl: 'https://freellmapi.co/wrapped/AbCdEf123456#key=k', expiresAt: null, createdAt: '2026-12-08T00:00:00.000Z' }
+    const video = { id: 'AbCdEf123456', shareUrl: 'https://example.invalid/wrapped/AbCdEf123456', ownerUrl: 'https://example.invalid/wrapped/AbCdEf123456#key=k', expiresAt: null, createdAt: '2026-12-08T00:00:00.000Z' }
     routeApi(() => Promise.reject(new Error('unexpected')), { preview: { ...PREVIEW, video }, status: { video, status: 'ready' } })
     await renderDialog(true)
     await flush()

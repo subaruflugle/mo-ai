@@ -138,7 +138,7 @@ const isLoopbackRemote = (req: Request): boolean => isLoopbackRequest(req);
 // window would have got, so the form never shows.
 //
 // Guards, all required:
-//  - FREEAPI_DESKTOP=1: only the desktop embedder sets it; web/Docker installs
+//  - APP_DESKTOP=1: only the desktop embedder sets it; web/Docker installs
 //    keep their login.
 //  - Loopback socket with no remote forwarded hop (isLoopbackRemote), so LAN
 //    access mode and a local reverse proxy never hand out sessions.
@@ -174,7 +174,7 @@ function isCrossSite(req: Request): boolean {
 }
 
 export function desktopSignInAllowed(req: Request): boolean {
-  if (process.env.FREEAPI_DESKTOP !== '1') return false;
+  if (process.env.APP_DESKTOP !== '1') return false;
   if (!isLoopbackRemote(req)) return false;
   const host = hostnameOf(req.headers.host);
   if (!host || !LOCAL_HOSTNAMES.has(host)) return false;
@@ -360,7 +360,7 @@ authRouter.post('/setup', (req: Request, res: Response) => {
     res.status(403).json({
       error: {
         message: 'Enter the setup code from the server logs to create the first account. ' +
-          'With Docker, run: docker compose logs freellmapi',
+          'With Docker, run: docker compose logs app',
         type: 'setup_code_required',
       },
     });

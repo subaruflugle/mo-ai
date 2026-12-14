@@ -71,7 +71,7 @@ describe('missing /v1 prefix on OpenAI calls (#1913)', () => {
     process.env.ENCRYPTION_KEY = '0'.repeat(64);
     initDb(':memory:');
     // A built dashboard, so the SPA fallback is live exactly as in a real install.
-    dist = fs.mkdtempSync(path.join(os.tmpdir(), 'freellmapi-dist-'));
+    dist = fs.mkdtempSync(path.join(os.tmpdir(), 'app-dist-'));
     fs.writeFileSync(path.join(dist, 'index.html'), '<!doctype html><title>dashboard</title>');
     app = createApp({ ...loadConfig(), clientDist: dist });
     upstream = await startUpstream();

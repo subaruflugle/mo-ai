@@ -1,3 +1,4 @@
+import { APP_NAME } from '../lib/app-config.js';
 import crypto from 'node:crypto';
 import * as client from 'openid-client';
 import { getDb } from '../db/index.js';
@@ -12,7 +13,7 @@ import { clearSetupCode } from '../lib/setup-code.js';
 // Opt-in OpenID Connect (OIDC) dashboard authentication (#2008).
 //
 // Active only when both issuerUrl and clientId are configured (via env vars or
-// FREEAPI_CONFIG_JSON). Local and desktop installs with no OIDC config behave
+// APP_CONFIG_JSON). Local and desktop installs with no OIDC config behave
 // identically to before.
 
 export interface DeclarativeOidcConfig {
@@ -78,7 +79,7 @@ export class OidcFlowError extends Error {
   }
 }
 
-export const OIDC_TX_COOKIE_NAME = 'freellmapi_oidc_tx';
+export const OIDC_TX_COOKIE_NAME = 'app_oidc_tx';
 const DISCOVERY_TTL_MS = 15 * 60_000;
 const TX_TTL_MS = 5 * 60_000;
 const EXCHANGE_TTL_MS = 30_000;
@@ -183,7 +184,7 @@ export function getOidcConfig(): OidcConfig | null {
   const requestedAutoProvision = parseBoolEnv(process.env.OIDC_AUTO_PROVISION)
     ?? declarativeOidc?.autoProvision;
 
-  // Fail closed: every FreeLLMAPI dashboard user has full admin access to all
+  // Fail closed: every App dashboard user has full admin access to all
   // provider keys. Refuse open-world JIT admin provisioning unless the operator
   // set an allowlist OR explicitly acknowledged IdP-side gating with allowAnyUser.
   let autoProvision: boolean;
@@ -431,7 +432,7 @@ function resolveUserForOidcLogin(
 
   // 4. Provision a new passwordless account when allowed.
   if (!cfg.autoProvision) {
-    throw new OidcFlowError('no_account', 'No matching FreeLLMAPI account exists and OIDC auto-provisioning is disabled.');
+    throw new OidcFlowError('no_account', `No matching ${APP_NAME} account exists and OIDC auto-provisioning is disabled.`);
   }
   if (email && cfg.requireVerifiedEmail && !emailVerified) {
     throw new OidcFlowError('unverified_email', 'Email must be verified by the identity provider to provision an account.');

@@ -7,7 +7,7 @@ import { newHedgeAbortError } from '../../lib/error-classify.js';
 import { OpenAICompatProvider } from '../../providers/openai-compat.js';
 import { acquireLease, releaseLease, resetLeases } from '../../services/ratelimit.js';
 import type { RouteResult } from '../../services/router.js';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 
 /**
  * #1960 end to end through the real SSE reader: a loopback upstream, a real

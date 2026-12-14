@@ -60,6 +60,10 @@ const DEFAULT_DASHBOARD_ORIGINS = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
   'http://[::1]:5173',
+  // Android app (Capacitor WebView). androidScheme is https, older WebViews use http/capacitor.
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
 ];
 
 // SHA-256 of the inline theme/direction bootstrap in client/index.html, which

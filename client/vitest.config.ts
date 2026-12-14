@@ -25,8 +25,10 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
+import { appNamePlugin } from './app-name-plugin'
 
 export default defineConfig({
+  plugins: [appNamePlugin()],
   // Same `@` → src alias as vite.config.ts, so a test can mount a component
   // that imports its own dependencies the way the app does.
   resolve: {

@@ -1,3 +1,4 @@
+import { APP_SLUG } from '../lib/app-config.js';
 // Generative-media routing (image, video, and audio/TTS).
 //
 // Self-contained, exactly like embeddings: media models live in their OWN
@@ -322,7 +323,7 @@ const MAX_MEDIA_DOWNLOAD_REDIRECTS = 3;
  * Download a media file from a URL named by an upstream response (#1880). The
  * address is classified before every hop, and redirects are followed by hand
  * (a few at most) so a public result URL cannot bounce the request to a
- * metadata, link-local or (with FREEAPI_BLOCK_PRIVATE_PROVIDER_URLS) private
+ * metadata, link-local or (with APP_BLOCK_PRIVATE_PROVIDER_URLS) private
  * address. The body is read up to maxBytes and no further. No credentials are
  * sent.
  */
@@ -869,7 +870,7 @@ async function queuedImage(platform:'aihorde'|'xkiro',model:string,key:string|nu
   if(!cpuCanRunSharp())throw new MediaError('Image decoder unavailable',502);
   const sharp=(await import('sharp')).default,base=horde?'https://aihorde.net/api/v2/generate/':'https://api.xkiro.com/v1/images/generations';
   const hordeKey=key?.trim();
-  const headers:Record<string,string>=horde?{apikey:hordeKey&&hordeKey!=='no-key'?hordeKey:'0000000000','Client-Agent':'FreeLLMAPI:1:freellmapi.co'}:{Authorization:'Bearer '+key};
+  const headers:Record<string,string>=horde?{apikey:hordeKey&&hordeKey!=='no-key'?hordeKey:'0000000000','Client-Agent':`${APP_SLUG}:1:example.invalid`}:{Authorization:'Bearer '+key};
   // Anonymous workers may quote a wait of 10–15 minutes. Only an explicit
   // Pixel Art request waits that long; automatic failover retains its 2m cap.
   const slowQueue=horde&&pinned&&model==='AIO Pixel Art';

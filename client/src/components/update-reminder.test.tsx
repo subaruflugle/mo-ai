@@ -6,7 +6,7 @@ import { I18nProvider } from '@/i18n'
 import type { DesktopUpdateState } from '@/lib/desktop-updater'
 import { UpdateReminder } from './update-reminder'
 
-const shell = window as Window & { __FREEAPI_UPDATER__?: unknown; __FREEAPI_VERSION__?: string | null }
+const shell = window as Window & { __APP_UPDATER__?: unknown; __APP_VERSION__?: string | null }
 let root: Root
 let container: HTMLDivElement
 let fetchMock: ReturnType<typeof vi.fn<(url: string) => Promise<Response>>>
@@ -20,7 +20,7 @@ beforeEach(() => {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
-  shell.__FREEAPI_VERSION__ = '0.16.38'
+  shell.__APP_VERSION__ = '0.16.38'
   fetchMock = vi.fn(async (url) => {
     if (url === '/api/update/release') {
       return Response.json({ tagName: 'v0.16.60', body: null, htmlUrl: 'https://example.test', publishedAt: null })
@@ -33,14 +33,14 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
-  delete shell.__FREEAPI_UPDATER__
-  delete shell.__FREEAPI_VERSION__
+  delete shell.__APP_UPDATER__
+  delete shell.__APP_VERSION__
   vi.unstubAllGlobals()
 })
 
 async function render(state: DesktopUpdateState | null) {
   if (state) {
-    shell.__FREEAPI_UPDATER__ = {
+    shell.__APP_UPDATER__ = {
       state: async () => state,
       check: async () => state,
       subscribe: () => () => {},
@@ -70,7 +70,7 @@ describe('UpdateReminder', () => {
   })
 
   it('still shows the pill when the shell bridge fails', async () => {
-    shell.__FREEAPI_UPDATER__ = {
+    shell.__APP_UPDATER__ = {
       state: async () => { throw new Error('bridge gone') },
       check: async () => { throw new Error('bridge gone') },
       subscribe: () => () => {},

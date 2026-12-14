@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { deflateSync } from 'node:zlib';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 
 // #2270: an inbound image is a caller's bytes. A small PNG can declare very
 // large dimensions; without limitInputPixels sharp decodes it (up to its own

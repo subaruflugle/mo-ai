@@ -6,13 +6,13 @@ import { fileURLToPath } from 'node:url';
 //
 // Deliberately not `server/package.json`: that version tracks the server
 // workspace and has sat at 0.2.1 across many releases, as has the OpenAPI
-// spec's 0.4.1. The number users know the app by lives in desktop/package.json
+// spec's 0.4.1. The number users know the app by lives in app.config.json
 // — it is what the release recipe bumps and what the installers are named for.
 //
 // Order:
-//   1. FREEAPI_VERSION — the desktop shell sets it from app.getVersion(); a
+//   1. APP_VERSION — the desktop shell sets it from app.getVersion(); a
 //      packaged/self-hosted deployment can set it too.
-//   2. desktop/package.json, found by walking up from this module. Present in a
+//   2. app.config.json, found by walking up from this module. Present in a
 //      source checkout, and the Docker runtime image copies it in for this.
 //   3. null — say nothing rather than state a version that isn't the release.
 //      The dashboard omits the row entirely when this is null.
@@ -36,7 +36,7 @@ function findDesktopVersion(): string | null {
     return null;
   }
   for (let i = 0; i < MAX_WALK_UP; i++) {
-    const found = readVersion(path.join(dir, 'desktop', 'package.json'));
+    const found = readVersion(path.join(dir, 'app.config.json'));
     if (found) return found;
     const parent = path.dirname(dir);
     if (parent === dir) break;
@@ -50,7 +50,7 @@ let cached: string | null | undefined;
 /** The released app version, or null when it cannot be established honestly. */
 export function getAppVersion(): string | null {
   if (cached !== undefined) return cached;
-  const fromEnv = process.env.FREEAPI_VERSION?.trim();
+  const fromEnv = process.env.APP_VERSION?.trim();
   cached = fromEnv ? fromEnv : findDesktopVersion();
   return cached;
 }

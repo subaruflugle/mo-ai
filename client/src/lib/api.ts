@@ -1,6 +1,11 @@
-export const API_BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
+import { getServerUrl, isNativeApp } from './server-url';
+
+// Web: same origin as the dashboard. Android app: the server address the user entered.
+export const API_BASE = isNativeApp()
+  ? (getServerUrl() ?? '')
+  : import.meta.env.BASE_URL.replace(/\/$/, '');
 const BASE = API_BASE;
-const TOKEN_KEY = 'freellmapi_dashboard_token';
+const TOKEN_KEY = 'app_dashboard_token';
 
 // Dashboard session token (#35). Stored in localStorage; sent as a Bearer on
 // every /api request and cleared on a 401.
@@ -14,7 +19,7 @@ export function clearToken(): void {
   try { localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
 }
 
-export const UNAUTHORIZED_EVENT = 'freellmapi:unauthorized';
+export const UNAUTHORIZED_EVENT = 'app:unauthorized';
 
 // Error thrown by apiFetch on a non-2xx response. Carries the HTTP status and
 // the server's machine-readable `error.type` so callers can branch on them.

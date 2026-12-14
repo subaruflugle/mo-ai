@@ -1,3 +1,4 @@
+import { APP_NAME } from '../lib/app-config.js';
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb, getUnifiedApiKey, getSetting } from '../db/index.js';
@@ -21,7 +22,7 @@ import { z } from 'zod';
 // questions mid-session: which free models are usable right now and with
 // which parameters, how healthy the provider pool is, what the routing
 // strategy is, and how much quota the cache has saved — plus one control
-// knob (switching the routing strategy). The ask_freellmapi tool also lets
+// knob (switching the routing strategy). The ask_app tool also lets
 // ChatGPT and other MCP clients run a non-streaming inference through the same
 // /v1/chat/completions path as every OpenAI-compatible client.
 //
@@ -231,7 +232,7 @@ function setStrategy(args: Record<string, unknown>): unknown {
 const DEFAULT_MCP_INFERENCE_TIMEOUT_MS = 120_000;
 const MAX_MCP_INFERENCE_TIMEOUT_MS = 300_000;
 
-const askFreeLlmApiSchema = z.object({
+const askappSchema = z.object({
   prompt: z.string().min(1).max(400_000),
   system: z.string().min(1).max(50_000).optional(),
   model: z.string().min(1).max(256).optional(),
@@ -261,7 +262,7 @@ function mcpInferenceTimeoutMs(): number {
 
 function loopbackChatCompletionsUrl(req: Request): string {
   const port = req.socket.localPort;
-  if (!port) throw new Error('Cannot determine the local FreeLLMAPI port for inference');
+  if (!port) throw new Error(`Cannot determine the local ${APP_NAME} port for inference`);
 
   let address = (req.socket.localAddress || '127.0.0.1').split('%')[0];
   if (address === '0.0.0.0') address = '127.0.0.1';
@@ -280,14 +281,14 @@ function assistantText(payload: any): string {
     .join('');
 }
 
-async function askFreeLlmApi(args: Record<string, unknown>, req: Request, res: Response): Promise<unknown> {
-  const parsed = askFreeLlmApiSchema.safeParse(args);
+async function askapp(args: Record<string, unknown>, req: Request, res: Response): Promise<unknown> {
+  const parsed = askappSchema.safeParse(args);
   if (!parsed.success) {
     const detail = parsed.error.issues
       .map(error => `${error.path.join('.') || 'arguments'}: ${error.message}`)
       .slice(0, 5)
       .join(', ');
-    throw new Error(`Invalid ask_freellmapi arguments: ${detail}`);
+    throw new Error(`Invalid ask_app arguments: ${detail}`);
   }
 
   const input = parsed.data;
@@ -326,17 +327,17 @@ async function askFreeLlmApi(args: Record<string, unknown>, req: Request, res: R
     try {
       payload = raw ? JSON.parse(raw) : null;
     } catch {
-      throw new Error(`FreeLLMAPI inference returned non-JSON data (HTTP ${response.status})`);
+      throw new Error(`${APP_NAME} inference returned non-JSON data (HTTP ${response.status})`);
     }
 
     if (!response.ok) {
       const upstreamMessage = payload?.error?.message ?? payload?.message ?? `HTTP ${response.status}`;
-      throw new Error(`FreeLLMAPI inference failed (${response.status}): ${sanitizeProviderErrorMessage(upstreamMessage)}`);
+      throw new Error(`${APP_NAME} inference failed (${response.status}): ${sanitizeProviderErrorMessage(upstreamMessage)}`);
     }
 
     const answer = assistantText(payload);
     if (!answer) {
-      throw new Error(`FreeLLMAPI inference returned no assistant text (finish_reason: ${payload?.choices?.[0]?.finish_reason ?? 'unknown'})`);
+      throw new Error(`${APP_NAME} inference returned no assistant text (finish_reason: ${payload?.choices?.[0]?.finish_reason ?? 'unknown'})`);
     }
 
     return {
@@ -357,7 +358,7 @@ async function askFreeLlmApi(args: Record<string, unknown>, req: Request, res: R
     };
   } catch (error: any) {
     if (error?.name === 'AbortError') {
-      throw new Error(`FreeLLMAPI inference timed out or was cancelled after ${timeoutMs}ms`);
+      throw new Error(`${APP_NAME} inference timed out or was cancelled after ${timeoutMs}ms`);
     }
     throw error;
   } finally {
@@ -428,15 +429,15 @@ interface McpTool {
 const READ_ONLY_LOCAL = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
 const TOOLS: Record<string, McpTool> = {
-  ask_freellmapi: {
-    title: 'Ask FreeLLMAPI',
-    description: 'Use this when the user explicitly wants a FreeLLMAPI model to answer, analyze, rewrite, summarize, or generate text. Routes through the configured free-provider pool. Defaults to the server\'s MCP_INFERENCE_DEFAULT_MODEL (auto when unset). Returns the answer plus model, routing, cache, execution, and token-usage metadata.',
+  ask_app: {
+    title: `Ask ${APP_NAME}`,
+    description: `Use this when the user explicitly wants a ${APP_NAME} model to answer, analyze, rewrite, summarize, or generate text. Routes through the configured free-provider pool. Defaults to the server's MCP_INFERENCE_DEFAULT_MODEL (auto when unset). Returns the answer plus model, routing, cache, execution, and token-usage metadata.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        prompt: { type: 'string', minLength: 1, maxLength: 400_000, description: 'The complete task or question for the selected FreeLLMAPI model.' },
-        system: { type: 'string', minLength: 1, maxLength: 50_000, description: 'Optional system instructions for the FreeLLMAPI model.' },
+        prompt: { type: 'string', minLength: 1, maxLength: 400_000, description: `The complete task or question for the selected ${APP_NAME} model.` },
+        system: { type: 'string', minLength: 1, maxLength: 50_000, description: `Optional system instructions for the ${APP_NAME} model.` },
         model: { type: 'string', minLength: 1, maxLength: 256, description: 'Model id, named chain, or auto. Omit to use MCP_INFERENCE_DEFAULT_MODEL.' },
         temperature: { type: 'number', minimum: 0, maximum: 2 },
         max_tokens: { type: 'integer', minimum: 1, maximum: 32_768 },
@@ -462,18 +463,18 @@ const TOOLS: Record<string, McpTool> = {
       required: ['answer', 'requested_model', 'model', 'finish_reason', 'usage', 'routed_via', 'fallback_trail', 'cache', 'compression', 'execution_id'],
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-    run: (args, req, res) => askFreeLlmApi(args, req, res),
+    run: (args, req, res) => askapp(args, req, res),
   },
   healthcheck: {
-    title: 'Check FreeLLMAPI readiness',
-    description: 'Check whether FreeLLMAPI is ready for ChatGPT calls, including MCP state, configured/healthy providers, available models, the default MCP inference model, and web search readiness per engine (search.status, search.engines, search.missing_from_catalog). This does not spend provider or search quota.',
+    title: `Check ${APP_NAME} readiness`,
+    description: `Check whether ${APP_NAME} is ready for ChatGPT calls, including MCP state, configured/healthy providers, available models, the default MCP inference model, and web search readiness per engine (search.status, search.engines, search.missing_from_catalog). This does not spend provider or search quota.`,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: READ_ONLY_LOCAL,
     run: () => healthcheck(),
   },
   list_models: {
-    title: 'List FreeLLMAPI models',
-    description: 'List the models this FreeLLMAPI router can serve, with context windows, tool support, and the parameters each model honors (supported_parameters). Defaults to only models that are usable right now.',
+    title: `List ${APP_NAME} models`,
+    description: `List the models this ${APP_NAME} router can serve, with context windows, tool support, and the parameters each model honors (supported_parameters). Defaults to only models that are usable right now.`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -491,7 +492,7 @@ const TOOLS: Record<string, McpTool> = {
     run: () => providerHealth(),
   },
   usage_summary: {
-    title: 'Summarize FreeLLMAPI usage',
+    title: `Summarize ${APP_NAME} usage`,
     description: 'Request/token totals, success rate, and the top models by traffic for a recent window.',
     inputSchema: {
       type: 'object',
@@ -531,7 +532,7 @@ const TOOLS: Record<string, McpTool> = {
   },
   web_search: {
     title: 'Search the web',
-    description: 'Search the web through the search providers configured in FreeLLMAPI (Parallel, Tavily, Exa, Firecrawl, Linkup, Keenable, or a custom search endpoint). Returns titles, URLs and short extracts. Spends the search provider\'s free quota, not model tokens.',
+    description: `Search the web through the search providers configured in ${APP_NAME} (Parallel, Tavily, Exa, Firecrawl, Linkup, Keenable, or a custom search endpoint). Returns titles, URLs and short extracts. Spends the search provider's free quota, not model tokens.`,
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -595,8 +596,8 @@ async function dispatchRpc(msg: JsonRpcRequest, id: number | string | null, req:
       return rpcResult(id, {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: 'freellmapi', version: '1.0.0' },
-        instructions: 'Use ask_freellmapi when the user explicitly asks FreeLLMAPI or one of its models to perform a text task. Use healthcheck before troubleshooting availability; list_models for model choice; provider_health, provider_list, usage_summary, cache_stats, compression_stats, quota_outlook, and routing_info for diagnostics. set_routing_strategy changes server state. web_search searches the web through the configured search providers. clear_cache flushes cached responses.',
+        serverInfo: { name: 'app', version: '1.0.0' },
+        instructions: `Use ask_app when the user explicitly asks ${APP_NAME} or one of its models to perform a text task. Use healthcheck before troubleshooting availability; list_models for model choice; provider_health, provider_list, usage_summary, cache_stats, compression_stats, quota_outlook, and routing_info for diagnostics. set_routing_strategy changes server state. web_search searches the web through the configured search providers. clear_cache flushes cached responses.`,
       });
     }
     case 'ping':

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { messageHasImage } from '../../lib/content.js';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 
 describe('messageHasImage vs old hasImages (#32)', () => {
   it('messageHasImage detects both image_url and image types', () => {

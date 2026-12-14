@@ -2,13 +2,14 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+import { appNamePlugin } from './app-name-plugin'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, path.resolve(__dirname, '..'), '')
   const serverPort = env.PORT ?? process.env.PORT ?? 3001
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [appNamePlugin(), react(), tailwindcss()],
     base: process.env.VITE_BASE ?? '/',
     envDir: path.resolve(__dirname, '..'),
     define: {

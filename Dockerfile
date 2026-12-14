@@ -15,7 +15,6 @@ COPY package.json package-lock.json ./
 COPY shared/package.json ./shared/
 COPY server/package.json ./server/
 COPY client/package.json ./client/
-COPY cli/package.json ./cli/
 
 RUN npm ci
 
@@ -48,7 +47,7 @@ RUN apk upgrade --no-cache \
 
 ENV NODE_ENV=production
 ENV PORT=3001
-ENV FREELLMAPI_INSTALL_METHOD=docker
+ENV APP_INSTALL_METHOD=docker
 
 COPY --from=runtime-deps --chown=node:node /app/package.json /app/package-lock.json ./
 COPY --from=runtime-deps --chown=node:node /app/node_modules ./node_modules
@@ -59,10 +58,8 @@ COPY --from=runtime-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=runtime-deps --chown=node:node /app/server/node_modules ./server/node_modules
 COPY --from=build --chown=node:node /app/shared ./shared
 COPY --from=build --chown=node:node /app/server/package.json ./server/package.json
-# The dashboard shows which RELEASE this is, and the release version lives in
-# desktop/package.json (server/package.json tracks the workspace, not the app).
-# One 400-byte manifest so a container install can name its own version (#703).
-COPY --from=build --chown=node:node /app/desktop/package.json ./desktop/package.json
+# Name + release version live in app.config.json (read by the server at runtime).
+COPY --from=build --chown=node:node /app/app.config.json ./app.config.json
 COPY --from=build --chown=node:node /app/server/dist ./server/dist
 COPY --from=build --chown=node:node /app/client/dist ./client/dist
 
@@ -96,8 +93,8 @@ RUN --network=none chown root:root /app/server/data \
 
 # Deliberately last of the runtime layers: the SHA changes on every commit, and
 # an ARG/ENV above the COPYs invalidates the cache for all of them on each build.
-ARG FREELLMAPI_COMMIT_SHA
-ENV FREELLMAPI_COMMIT_SHA=${FREELLMAPI_COMMIT_SHA}
+ARG APP_COMMIT_SHA
+ENV APP_COMMIT_SHA=${APP_COMMIT_SHA}
 
 # Runs as root so docker-entrypoint.sh can chown a root-owned volume mount on
 # PaaS runtimes; the entrypoint drops back to the node user before exec'ing CMD.
@@ -109,7 +106,7 @@ ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 EXPOSE 3001
 
 # No VOLUME for /app/server/data on purpose. Persistence is the deployment's
-# job — docker-compose.yml maps the named `freellmapi-data` volume there, and a
+# job — docker-compose.yml maps the named `app-data` volume there, and a
 # plain `docker run` takes -v. Declaring it here instead creates an ANONYMOUS
 # volume on every container that doesn't override it: PaaS runtimes that build
 # from the Dockerfile (Railway, Render, Coolify, Dokploy, CapRover) then either

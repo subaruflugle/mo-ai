@@ -1,6 +1,6 @@
 // Year-in-review video ("2026 Wrapped") payload.
 //
-// The dashboard can ask the FreeLLMAPI Wrapped service (wrapped.freellmapi.co)
+// The dashboard can ask the App Wrapped service (wrapped.example.invalid)
 // to render a short story video of the install's year. Only aggregate numbers
 // leave the install, and only after the user confirms in the dialog, where the
 // exact payload is shown. Never sent: prompts, replies, API keys, key labels, or
@@ -10,7 +10,7 @@
 // Pure: the analytics route reads the rows and passes them in.
 
 export const WRAPPED_VIDEO_YEAR = 2026;
-export const WRAPPED_VIDEO_SERVICE_DEFAULT = 'https://wrapped.freellmapi.co';
+export const WRAPPED_VIDEO_SERVICE_DEFAULT = 'https://wrapped.example.invalid';
 
 export interface WrappedVideoTotals {
   requests: number;

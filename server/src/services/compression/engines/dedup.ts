@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { registerEngine } from '../registry.js';
 import { textContent, withTextContent } from '../helpers.js';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 import type { CompressionEngine } from '../types.js';
 
 function hash(text: string): string {

@@ -1,4 +1,4 @@
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 import { getSetting, setSetting } from '../db/index.js';
 import { contentToString } from './content.js';
 
@@ -49,7 +49,7 @@ function parseSystemDateMode(raw: string | null | undefined): SystemDateMode | n
 /**
  * Resolve the effective system-date injection mode.
  * Precedence: dashboard setting (`settings.inject_system_date`) >
- * env var (`FREELLMAPI_INJECT_SYSTEM_DATE`) > default `'off'`.
+ * env var (`APP_INJECT_SYSTEM_DATE`) > default `'off'`.
  */
 export function getSystemDateMode(): SystemDateMode {
   try {
@@ -58,7 +58,7 @@ export function getSystemDateMode(): SystemDateMode {
   } catch {
     // DB may not be initialized yet in isolated unit tests; fall through to env.
   }
-  return parseSystemDateMode(process.env.FREELLMAPI_INJECT_SYSTEM_DATE) ?? 'off';
+  return parseSystemDateMode(process.env.APP_INJECT_SYSTEM_DATE) ?? 'off';
 }
 
 export function setSystemDateMode(mode: SystemDateMode): SystemDateMode {

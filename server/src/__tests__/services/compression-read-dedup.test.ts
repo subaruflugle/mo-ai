@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 import { DEFAULT_COMPRESSION_CONFIG } from '../../services/compression/config.js';
 import { compressRequest, _clearPrefixFreezeForTesting } from '../../services/compression/pipeline.js';
 import type { CompressionConfig, CompressionMode } from '../../services/compression/types.js';

@@ -11,7 +11,7 @@ import {
 // skip the code only in exactly that case; every other shape is refused.
 
 const GATEWAY = '172.18.0.1';
-const LOCAL_ENV = { FREELLMAPI_INSTALL_METHOD: 'docker', FREELLMAPI_HOST_BIND: '127.0.0.1' };
+const LOCAL_ENV = { APP_INSTALL_METHOD: 'docker', APP_HOST_BIND: '127.0.0.1' };
 
 const req = (remoteAddress: string, headers: Record<string, string> = {}) => ({
   socket: { remoteAddress },
@@ -40,25 +40,25 @@ describe('parseDefaultGateway', () => {
 describe('isLocalOnlyDockerInstall', () => {
   it('accepts the compose default and other loopback binds compose accepts', () => {
     expect(isLocalOnlyDockerInstall(LOCAL_ENV)).toBe(true);
-    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, FREELLMAPI_HOST_BIND: '127.0.0.2' })).toBe(true);
-    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, FREELLMAPI_HOST_BIND: '::1' })).toBe(true);
-    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, FREELLMAPI_HOST_BIND: '[::1]' })).toBe(true);
+    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, APP_HOST_BIND: '127.0.0.2' })).toBe(true);
+    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, APP_HOST_BIND: '::1' })).toBe(true);
+    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, APP_HOST_BIND: '[::1]' })).toBe(true);
   });
 
   it('refuses a missing bind (plain docker run, old compose file)', () => {
-    expect(isLocalOnlyDockerInstall({ FREELLMAPI_INSTALL_METHOD: 'docker' })).toBe(false);
-    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, FREELLMAPI_HOST_BIND: '' })).toBe(false);
+    expect(isLocalOnlyDockerInstall({ APP_INSTALL_METHOD: 'docker' })).toBe(false);
+    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, APP_HOST_BIND: '' })).toBe(false);
   });
 
   it('refuses all-interfaces and LAN binds', () => {
     for (const bind of ['0.0.0.0', '::', '[::]', '192.168.1.20', '10.0.0.5', 'localhost']) {
-      expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, FREELLMAPI_HOST_BIND: bind })).toBe(false);
+      expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, APP_HOST_BIND: bind })).toBe(false);
     }
   });
 
   it('refuses outside the Docker image, even with the bind set', () => {
-    expect(isLocalOnlyDockerInstall({ FREELLMAPI_HOST_BIND: '127.0.0.1' })).toBe(false);
-    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, FREELLMAPI_INSTALL_METHOD: 'npm' })).toBe(false);
+    expect(isLocalOnlyDockerInstall({ APP_HOST_BIND: '127.0.0.1' })).toBe(false);
+    expect(isLocalOnlyDockerInstall({ ...LOCAL_ENV, APP_INSTALL_METHOD: 'npm' })).toBe(false);
   });
 });
 
@@ -69,15 +69,15 @@ describe('isLocalDockerSetupRequest', () => {
   });
 
   it('refuses when the bind env is missing', () => {
-    expect(isLocalDockerSetupRequest(req(GATEWAY), { FREELLMAPI_INSTALL_METHOD: 'docker' })).toBe(false);
+    expect(isLocalDockerSetupRequest(req(GATEWAY), { APP_INSTALL_METHOD: 'docker' })).toBe(false);
   });
 
   it('refuses a 0.0.0.0 bind (LAN traffic also arrives from the gateway)', () => {
-    expect(isLocalDockerSetupRequest(req(GATEWAY), { ...LOCAL_ENV, FREELLMAPI_HOST_BIND: '0.0.0.0' })).toBe(false);
+    expect(isLocalDockerSetupRequest(req(GATEWAY), { ...LOCAL_ENV, APP_HOST_BIND: '0.0.0.0' })).toBe(false);
   });
 
   it('refuses a non-docker install', () => {
-    expect(isLocalDockerSetupRequest(req(GATEWAY), { FREELLMAPI_HOST_BIND: '127.0.0.1' })).toBe(false);
+    expect(isLocalDockerSetupRequest(req(GATEWAY), { APP_HOST_BIND: '127.0.0.1' })).toBe(false);
   });
 
   it('refuses another container on the compose network (its own address)', () => {

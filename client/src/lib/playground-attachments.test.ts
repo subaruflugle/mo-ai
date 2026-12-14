@@ -20,7 +20,7 @@ describe('playground attachments', () => {
   beforeEach(() => {
     resetAttachmentCaches()
     // Node environment: no localStorage, so stand in the one key api.ts reads.
-    vi.stubGlobal('localStorage', { getItem: (k: string) => (k === 'freellmapi_dashboard_token' ? 'tok' : null) })
+    vi.stubGlobal('localStorage', { getItem: (k: string) => (k === 'app_dashboard_token' ? 'tok' : null) })
     fetchMock = vi.fn(async () => new Response(new Blob([BYTES], { type: 'image/png' }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
   })

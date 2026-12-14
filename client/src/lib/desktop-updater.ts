@@ -21,7 +21,7 @@ interface DesktopUpdaterBridge {
 
 function bridge(): DesktopUpdaterBridge | null {
   if (typeof window === 'undefined') return null
-  return (window as { __FREEAPI_UPDATER__?: DesktopUpdaterBridge }).__FREEAPI_UPDATER__ ?? null
+  return (window as { __APP_UPDATER__?: DesktopUpdaterBridge }).__APP_UPDATER__ ?? null
 }
 
 /** Starts a desktop update check; the new state arrives through the hook. */

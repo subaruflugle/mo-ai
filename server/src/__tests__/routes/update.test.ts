@@ -128,7 +128,7 @@ describe('Update API', () => {
         checkedAt: '2026-07-28T14:00:00.000Z',
       });
       expect(fetchMock).toHaveBeenCalledWith(
-        `https://api.github.com/repos/tashfeenahmed/freellmapi/compare/${LOCAL_SHA}...main`,
+        `https://api.github.com/repos/subaruflugle/mo-ai/compare/${LOCAL_SHA}...main`,
         expect.any(Object),
       );
     });
@@ -136,13 +136,13 @@ describe('Update API', () => {
     it('prefers a validated packaged-build identity and truncates commit messages', async () => {
       const longMessage = 'x'.repeat(250);
       const fetchMock = vi.fn(async (url: string | URL | RequestInfo) => (String(url).includes('/releases/latest')
-        ? response({ tag_name: 'v0.12.0', html_url: 'https://github.com/tashfeenahmed/freellmapi/releases/tag/v0.12.0' })
+        ? response({ tag_name: 'v0.12.0', html_url: 'https://github.com/subaruflugle/mo-ai/releases/tag/v0.12.0' })
         : response(compareBody('ahead', longMessage))));
       const execMock = vi.fn(async () => ({ stdout: `${REMOTE_SHA}\n` }));
       const { app } = createTestApp({
         env: {
-          FREELLMAPI_COMMIT_SHA: LOCAL_SHA.toUpperCase(),
-          FREELLMAPI_INSTALL_METHOD: 'docker',
+          APP_COMMIT_SHA: LOCAL_SHA.toUpperCase(),
+          APP_INSTALL_METHOD: 'docker',
         },
         fetch: fetchMock,
         execFile: execMock,
@@ -158,7 +158,7 @@ describe('Update API', () => {
     it('uses an explicitly configured update-check token for authenticated rate limits', async () => {
       const fetchMock = vi.fn(async () => response(compareBody('identical')));
       const { app } = createTestApp({
-        env: { FREELLMAPI_UPDATE_GITHUB_TOKEN: 'test-token' },
+        env: { APP_UPDATE_GITHUB_TOKEN: 'test-token' },
         fetch: fetchMock,
       });
 
@@ -191,13 +191,13 @@ describe('Update API', () => {
           if (String(url).includes('/releases/latest')) {
             return response({
               tag_name: 'v0.11.0',
-              html_url: 'https://github.com/tashfeenahmed/freellmapi/releases/tag/v0.11.0',
+              html_url: 'https://github.com/subaruflugle/mo-ai/releases/tag/v0.11.0',
             });
           }
           return response(compareBody('identical'));
         });
         const { app } = createTestApp({
-          env: { FREELLMAPI_INSTALL_METHOD: installation, FREELLMAPI_COMMIT_SHA: LOCAL_SHA },
+          env: { APP_INSTALL_METHOD: installation, APP_COMMIT_SHA: LOCAL_SHA },
           fetch: fetchMock,
         });
 
@@ -205,7 +205,7 @@ describe('Update API', () => {
 
         expect(result.body).toMatchObject({ status: 'current', installation });
         expect(fetchMock).toHaveBeenCalledWith(
-          `https://api.github.com/repos/tashfeenahmed/freellmapi/compare/${LOCAL_SHA}...v0.11.0`,
+          `https://api.github.com/repos/subaruflugle/mo-ai/compare/${LOCAL_SHA}...v0.11.0`,
           expect.any(Object),
         );
         // 'identical' against the tag: no update offered for untagged main commits.
@@ -217,13 +217,13 @@ describe('Update API', () => {
           if (String(url).includes('/releases/latest')) {
             return response({
               tag_name: 'v0.12.0',
-              html_url: 'https://github.com/tashfeenahmed/freellmapi/releases/tag/v0.12.0',
+              html_url: 'https://github.com/subaruflugle/mo-ai/releases/tag/v0.12.0',
             });
           }
           return response(compareBody('ahead'));
         });
         const { app } = createTestApp({
-          env: { FREELLMAPI_INSTALL_METHOD: installation, FREELLMAPI_COMMIT_SHA: LOCAL_SHA },
+          env: { APP_INSTALL_METHOD: installation, APP_COMMIT_SHA: LOCAL_SHA },
           fetch: fetchMock,
         });
 
@@ -238,7 +238,7 @@ describe('Update API', () => {
           return response(compareBody('ahead'));
         });
         const { app } = createTestApp({
-          env: { FREELLMAPI_INSTALL_METHOD: installation, FREELLMAPI_COMMIT_SHA: LOCAL_SHA },
+          env: { APP_INSTALL_METHOD: installation, APP_COMMIT_SHA: LOCAL_SHA },
           fetch: fetchMock,
         });
 
@@ -254,13 +254,13 @@ describe('Update API', () => {
           if (String(url).includes('/releases/latest')) {
             return response({
               tag_name: 'v0.11.0',
-              html_url: 'https://github.com/tashfeenahmed/freellmapi/releases/tag/v0.11.0',
+              html_url: 'https://github.com/subaruflugle/mo-ai/releases/tag/v0.11.0',
             });
           }
           return response({ message: 'rate limited' }, 403);
         });
         const { app } = createTestApp({
-          env: { FREELLMAPI_INSTALL_METHOD: installation, FREELLMAPI_COMMIT_SHA: LOCAL_SHA },
+          env: { APP_INSTALL_METHOD: installation, APP_COMMIT_SHA: LOCAL_SHA },
           fetch: fetchMock,
         });
 
@@ -277,7 +277,7 @@ describe('Update API', () => {
       const fetchMock = vi.fn();
       const execMock = vi.fn(async () => ({ stdout: `${LOCAL_SHA}\n` }));
       const { app, logger } = createTestApp({
-        env: { FREELLMAPI_UPDATE_CHECK: ' OFF ' },
+        env: { APP_UPDATE_CHECK: ' OFF ' },
         fetch: fetchMock,
         execFile: execMock,
       });
@@ -324,7 +324,7 @@ describe('Update API', () => {
       });
       expect(fetchMock).toHaveBeenNthCalledWith(
         2,
-        'https://github.com/tashfeenahmed/freellmapi/commits/main.atom',
+        'https://github.com/subaruflugle/mo-ai/commits/main.atom',
         expect.any(Object),
       );
     });
@@ -450,7 +450,7 @@ describe('Update API', () => {
     it('resolves Git identity lazily from the current working directory', async () => {
       const execMock = vi.fn(async () => ({ stdout: `${LOCAL_SHA}\n` }));
       const { app } = createTestApp({
-        env: { FREELLMAPI_COMMIT_SHA: 'invalid' },
+        env: { APP_COMMIT_SHA: 'invalid' },
         execFile: execMock,
       });
       expect(execMock).not.toHaveBeenCalled();
@@ -502,7 +502,7 @@ describe('Update API', () => {
       const fetchMock = vi.fn();
       const execMock = vi.fn(async () => ({ stdout: `${LOCAL_SHA}\n` }));
       const { app } = createTestApp({
-        env: { FREELLMAPI_INSTALL_METHOD: 'docker' },
+        env: { APP_INSTALL_METHOD: 'docker' },
         fetch: fetchMock,
         execFile: execMock,
       });
@@ -578,11 +578,11 @@ describe('Update API', () => {
         .mockResolvedValueOnce(response({ message: 'rate limited' }, 403))
         .mockResolvedValueOnce(response({
           tag_name: 'v0.16.56',
-          html_url: 'https://github.com/tashfeenahmed/freellmapi/releases/tag/v0.16.56',
+          html_url: 'https://github.com/subaruflugle/mo-ai/releases/tag/v0.16.56',
         }))
         .mockResolvedValueOnce(response(compareBody('identical')));
       const { app } = createTestApp({
-        env: { FREELLMAPI_INSTALL_METHOD: 'desktop', FREELLMAPI_COMMIT_SHA: LOCAL_SHA },
+        env: { APP_INSTALL_METHOD: 'desktop', APP_COMMIT_SHA: LOCAL_SHA },
         fetch: fetchMock,
       });
 
@@ -611,7 +611,7 @@ describe('Update API', () => {
       const fetchMock = vi.fn();
       const execMock = vi.fn(async () => ({ stdout: `${LOCAL_SHA}\n` }));
       const { app } = createTestApp({
-        env: { FREELLMAPI_UPDATE_CHECK: 'off' },
+        env: { APP_UPDATE_CHECK: 'off' },
         fetch: fetchMock,
         execFile: execMock,
       });
@@ -769,16 +769,16 @@ describe('Update API', () => {
 
   describe('POST /api/update/apply (Docker self-update)', () => {
     const sidecar = {
-      FREELLMAPI_INSTALL_METHOD: 'docker',
-      FREELLMAPI_COMMIT_SHA: LOCAL_SHA,
-      FREELLMAPI_SELF_UPDATE_URL: 'http://watchtower:8080/',
-      FREELLMAPI_SELF_UPDATE_TOKEN: 'wt-token',
+      APP_INSTALL_METHOD: 'docker',
+      APP_COMMIT_SHA: LOCAL_SHA,
+      APP_SELF_UPDATE_URL: 'http://watchtower:8080/',
+      APP_SELF_UPDATE_TOKEN: 'wt-token',
     };
 
     it.each([
-      ['a source install', { FREELLMAPI_SELF_UPDATE_URL: 'http://watchtower:8080', FREELLMAPI_SELF_UPDATE_TOKEN: 'wt-token' }],
-      ['a container without the sidecar', { FREELLMAPI_INSTALL_METHOD: 'docker', FREELLMAPI_COMMIT_SHA: LOCAL_SHA }],
-      ['a container with a URL but no token', { FREELLMAPI_INSTALL_METHOD: 'docker', FREELLMAPI_SELF_UPDATE_URL: 'http://watchtower:8080' }],
+      ['a source install', { APP_SELF_UPDATE_URL: 'http://watchtower:8080', APP_SELF_UPDATE_TOKEN: 'wt-token' }],
+      ['a container without the sidecar', { APP_INSTALL_METHOD: 'docker', APP_COMMIT_SHA: LOCAL_SHA }],
+      ['a container with a URL but no token', { APP_INSTALL_METHOD: 'docker', APP_SELF_UPDATE_URL: 'http://watchtower:8080' }],
     ])('refuses %s without calling anything', async (_label, env) => {
       const fetchMock = vi.fn(async () => response({}, 202));
       const { app } = createTestApp({ env, fetch: fetchMock });
@@ -817,7 +817,7 @@ describe('Update API', () => {
       const { app } = createTestApp({ env: sidecar });
       expect((await httpGet(app, '/api/update/status')).body.selfUpdate).toBe(true);
 
-      const { app: plain } = createTestApp({ env: { FREELLMAPI_INSTALL_METHOD: 'docker', FREELLMAPI_COMMIT_SHA: LOCAL_SHA } });
+      const { app: plain } = createTestApp({ env: { APP_INSTALL_METHOD: 'docker', APP_COMMIT_SHA: LOCAL_SHA } });
       expect((await httpGet(plain, '/api/update/status')).body).not.toHaveProperty('selfUpdate');
     });
   });

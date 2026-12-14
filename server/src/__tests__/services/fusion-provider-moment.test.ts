@@ -14,7 +14,7 @@ import { initDb, getDb } from '../../db/index.js';
 import { runModelCall } from '../../services/fusion.js';
 import { providerRequestError } from '../../providers/base.js';
 import { getAllPenalties, type RouteResult } from '../../services/router.js';
-import type { ChatMessage } from '@freellmapi/shared/types.js';
+import type { ChatMessage } from '@app/shared/types.js';
 
 function fakeRoute(throwErr: any): { route: RouteResult; calls: () => number } {
   const n = ++keySeq;

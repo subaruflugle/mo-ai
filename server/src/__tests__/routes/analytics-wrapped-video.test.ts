@@ -145,8 +145,8 @@ describe('Wrapped year video routes', () => {
         return new Response(JSON.stringify({
           id: 'AbCdEf123456', status: 'queued', position: 2, etaSeconds: 900,
           expiresAt: '2027-01-07T00:00:00.000Z',
-          shareUrl: 'https://freellmapi.co/wrapped/AbCdEf123456',
-          ownerUrl: 'https://freellmapi.co/wrapped/AbCdEf123456#key=ownerkeyownerkeyownerkey12',
+          shareUrl: 'https://example.invalid/wrapped/AbCdEf123456',
+          ownerUrl: 'https://example.invalid/wrapped/AbCdEf123456#key=ownerkeyownerkeyownerkey12',
           ownerKey: 'ownerkeyownerkeyownerkey12',
         }), { status: 202, headers: { 'Content-Type': 'application/json' } });
       }
@@ -179,7 +179,7 @@ describe('Wrapped year video routes', () => {
     insertRequest('groq', 'llama-3.3-70b', '2026-06-01 10:00:00');
     const sent = await call(app, '/api/analytics/wrapped/video', { method: 'POST', body: JSON.stringify({ locale: 'en' }) });
     expect(sent.status).toBe(201);
-    expect(sent.body.video.shareUrl).toBe('https://freellmapi.co/wrapped/AbCdEf123456');
+    expect(sent.body.video.shareUrl).toBe('https://example.invalid/wrapped/AbCdEf123456');
     expect(sent.body.video.ownerUrl).toContain('#key=');
     expect(sent.body.video.ownerKey).toBeUndefined();
     expect(serviceCalls[0].url).toBe(`${SERVICE}/v1/wrapped`);
