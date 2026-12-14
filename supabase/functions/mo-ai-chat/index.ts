@@ -1,10 +1,21 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-provider-key',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Content-Type': 'application/json; charset=utf-8',
+// ALLOWED_ORIGINS: comma-separated list of origins allowed to call this function
+// (e.g. "https://my-site.com,https://localhost,capacitor://localhost").
+// Unset or "*" keeps it open to every origin. Set it with:
+//   supabase secrets set ALLOWED_ORIGINS="https://my-site.com,https://localhost"
+const allowedOrigins = (Deno.env.get('ALLOWED_ORIGINS') ?? '*').split(',').map(o => o.trim()).filter(Boolean)
+
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin')
+  const allowAll = allowedOrigins.includes('*')
+  return {
+    'Access-Control-Allow-Origin': allowAll ? '*' : (origin && allowedOrigins.includes(origin) ? origin : allowedOrigins[0] ?? 'null'),
+    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-provider-key',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Content-Type': 'application/json; charset=utf-8',
+    'Vary': 'Origin',
+  }
 }
 
 const MAX_MESSAGES = 16
@@ -12,11 +23,13 @@ const MAX_TOTAL_CHARS = 12_000
 const MAX_PER_MINUTE = 12
 const requestCounts = new Map<string, { count: number; resetAt: number }>()
 
-function json(status: number, body: Record<string, unknown>): Response {
-  return new Response(JSON.stringify(body), { status, headers: corsHeaders })
+function jsonResponse(headers: Record<string, string>, status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), { status, headers })
 }
 
-function consumeRateLimit(userId: string): boolean {
+// Fallback limiter (per function instance). Used only if the database limiter is unavailable,
+// e.g. the migration has not been applied yet.
+function consumeLocalRateLimit(userId: string): boolean {
   const now = Date.now()
   const entry = requestCounts.get(userId)
   if (!entry || entry.resetAt <= now) {
@@ -31,8 +44,29 @@ function consumeRateLimit(userId: string): boolean {
   return true
 }
 
+// Preferred limiter: shared, survives restarts (see supabase/migrations/*_chat_rate_limit.sql).
+async function consumeRateLimit(projectUrl: string, anonKey: string, token: string, userId: string): Promise<boolean> {
+  try {
+    const userClient = createClient(projectUrl, anonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+      global: { headers: { Authorization: `Bearer ${token}` } },
+    })
+    const { data, error } = await userClient.rpc('consume_chat_rate_limit', {
+      p_limit: MAX_PER_MINUTE,
+      p_window_seconds: 60,
+    })
+    if (!error && typeof data === 'boolean') return data
+    console.warn('rate limit rpc unavailable, using in-memory fallback:', error?.message)
+  } catch (error) {
+    console.warn('rate limit rpc failed, using in-memory fallback:', error instanceof Error ? error.message : error)
+  }
+  return consumeLocalRateLimit(userId)
+}
+
 Deno.serve(async (request: Request) => {
-  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+  const headers = corsHeaders(request)
+  const json = (status: number, body: Record<string, unknown>) => jsonResponse(headers, status, body)
+  if (request.method === 'OPTIONS') return new Response('ok', { headers })
   if (request.method !== 'POST') return json(405, { error: 'الطريقة غير مدعومة.' })
 
   const authorization = request.headers.get('authorization') ?? ''
@@ -46,7 +80,7 @@ Deno.serve(async (request: Request) => {
   })
   const { data: userResult, error: authError } = await supabase.auth.getUser(token)
   if (authError || !userResult.user) return json(401, { error: 'انتهت جلسة الدخول. سجّل الدخول مجددًا.' })
-  if (!consumeRateLimit(userResult.user.id)) return json(429, { error: 'طلبات كثيرة خلال دقيقة واحدة. انتظر قليلًا ثم حاول مجددًا.' })
+  if (!(await consumeRateLimit(projectUrl, anonKey, token, userResult.user.id))) return json(429, { error: 'طلبات كثيرة خلال دقيقة واحدة. انتظر قليلًا ثم حاول مجددًا.' })
 
   const providerKey = request.headers.get('x-provider-key')?.trim()
   if (!providerKey || providerKey.length > 300) return json(400, { error: 'أدخل مفتاح OpenAI صالحًا.' })
