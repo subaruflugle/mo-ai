@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Worker syntax
+        run: node --check worker/index.js
+      - name: Server typecheck
+        run: npx tsc --noEmit -p server
+      - name: Client typecheck
+        run: npx tsc -b
+        working-directory: client
+      - name: Client lint
+        run: npx eslint src --quiet
+        working-directory: client
+      - name: Client tests
+        run: npx vitest run
+        working-directory: client

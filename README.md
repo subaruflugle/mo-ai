@@ -31,7 +31,20 @@ cd client/android && ./gradlew assembleDebug
 
 تغيير الاسم لاحقًا: عدّل `appName` ثم `npm run android:name`.
 
-## السيرفر / Server
+## الدردشة / Chat
+
+التطبيق دردشة بدون تسجيل: تختار نموذجًا أو مجموعة نماذج وتصلك الإجابات جنبًا إلى جنب. النماذج تعمل على Cloudflare Workers AI عبر الـ Worker في `worker/` (الحصة المجانية تتجدد يوميًا 00:00 UTC، والتطبيق يخبرك متى يعود أي نموذج توقف). آخر محادثة تُحفظ على الجهاز ويمكن متابعتها.
+
+عنوان الـ Worker في `.env.android` (`VITE_CHAT_API_URL`).
+
+## الربط مع GitHub / GitHub integration
+
+- **CI:** `.github/workflows/ci.yml` يفحص الأنواع والـ lint والاختبارات على كل push وpull request.
+- **APK:** `android-apk.yml` يبني التطبيق ويرفعه في Releases (`apk-latest`) عند أي تغيير في الواجهة.
+- **نشر الـ Worker تلقائيًا:** `deploy-worker.yml`. أضف سرًا باسم `CLOUDFLARE_API_TOKEN` في GitHub (Settings، Secrets and variables، Actions) من قالب "Edit Cloudflare Workers". بدونه لا يفعل شيئًا.
+- **Dependabot:** تحديثات أسبوعية للحزم والـ Actions.
+
+## السيرفر / Server (اختياري)
 
 التطبيق واجهة تتصل بسيرفر تشغّله أنت (Node أو Docker). أول مرة يفتح التطبيق يطلب عنوان السيرفر.
 

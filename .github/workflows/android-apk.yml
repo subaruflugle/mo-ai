@@ -15,6 +15,7 @@ on:
       - 'client/**'
       - 'shared/**'
       - 'app.config.json'
+      - '.env.android'
       - 'scripts/set-app-name.mjs'
       - '.github/workflows/android-apk.yml'
 
