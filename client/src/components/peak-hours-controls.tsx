@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useI18n } from '@/i18n'
 import { Tooltip } from '@/components/tooltip'
 import { PEAK_EXEMPT_STRATEGIES, type RoutingData, type RoutingStrategy } from '@/lib/routing'
@@ -41,11 +41,12 @@ export function PeakHoursControls({ routing, strategy, saving, onSave }: {
   onSave: (patch: PeakHoursPatch) => void
 }) {
   const { t } = useI18n()
-  const [tz, setTz] = useState(routing.peakTimezone)
-  const [tzError, setTzError] = useState(false)
-
-  // Re-sync when the server's value changes under us (poll, or another tab).
-  useEffect(() => { setTz(routing.peakTimezone); setTzError(false) }, [routing.peakTimezone])
+  const [tzDraft, setTzDraft] = useState<{ source: string; value: string; error: boolean } | null>(null)
+  const tzState = tzDraft && tzDraft.source === routing.peakTimezone ? tzDraft : { source: routing.peakTimezone, value: routing.peakTimezone, error: false }
+  const tz = tzState.value
+  const tzError = tzState.error
+  const setTz = (value: string) => setTzDraft({ source: routing.peakTimezone, value, error: tzState.error })
+  const setTzError = (error: boolean) => setTzDraft({ source: routing.peakTimezone, value: tzState.value, error })
 
   const enabled = routing.peakHoursAdjust
   const exempt = PEAK_EXEMPT_STRATEGIES.includes(strategy)

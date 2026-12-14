@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useI18n } from '@/i18n'
 import { apiFetch } from '@/lib/api'
@@ -23,13 +23,12 @@ export function ReliabilityFloorControl() {
   const { data } = useQuery({ queryKey: ['settings', 'min-reliability-floor'], queryFn: fetchFloor })
   const floor = data ?? null
 
-  const [text, setText] = useState(floor == null ? '' : String(floor))
-  // The person is typing: a poll or another tab must not overwrite the draft.
-  const [editing, setEditing] = useState(false)
-  // Re-sync when the server value changes under us (poll, or another tab).
-  useEffect(() => {
-    if (!editing) setText(floor == null ? '' : String(floor))
-  }, [floor, editing])
+  const floorText = floor == null ? '' : String(floor)
+  // Associate the draft with the server snapshot so a refetch syncs cleanly.
+  const [draft, setDraft] = useState<{ source: number | null; text: string } | null>(null)
+  const state = draft?.source === floor ? draft : { source: floor, text: floorText }
+  const text = state.text
+  const setText = (value: string) => setDraft({ ...state, text: value })
 
   const mutation = useMutation({
     mutationFn: (value: number | null) =>
@@ -45,7 +44,6 @@ export function ReliabilityFloorControl() {
   // Saved on Enter or when the field loses focus, never per keystroke: a
   // partial value such as "0." must not reach the live router (#2384).
   function commit() {
-    setEditing(false)
     if (invalid) return
     const next = text === '' ? null : Number(text)
     if (next === floor) return
@@ -63,11 +61,11 @@ export function ReliabilityFloorControl() {
         value={text}
         placeholder={t('strategies.minReliabilityFloorOff')}
         aria-invalid={invalid || undefined}
-        onChange={e => { setEditing(true); setText(e.target.value) }}
+        onChange={e => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={e => {
           if (e.key === 'Enter') { e.preventDefault(); commit() }
-          if (e.key === 'Escape') { setEditing(false); setText(floor == null ? '' : String(floor)) }
+          if (e.key === 'Escape') setText(floor == null ? '' : String(floor))
         }}
         className="w-16 rounded-lg border bg-background px-2 py-1.5 text-xs text-foreground tabular-nums outline-none focus:border-foreground/30"
       />

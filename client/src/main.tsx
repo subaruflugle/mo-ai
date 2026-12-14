@@ -5,8 +5,16 @@ import App from './App'
 import { ServerSetup } from './components/server-setup'
 import { getServerUrl, isNativeApp } from './lib/server-url'
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    {isNativeApp() && !getServerUrl() ? <ServerSetup /> : <App />}
-  </StrictMode>,
-)
+const root = createRoot(document.getElementById('root')!)
+
+if (import.meta.env.VITE_SUPABASE_MVP === 'true') {
+  void import('./SupabaseMvpApp').then(({ default: SupabaseMvpApp }) => {
+    root.render(<StrictMode><SupabaseMvpApp /></StrictMode>)
+  })
+} else {
+  root.render(
+    <StrictMode>
+      {isNativeApp() && !getServerUrl() ? <ServerSetup /> : <App />}
+    </StrictMode>,
+  )
+}

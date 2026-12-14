@@ -5,25 +5,12 @@ import { AgentIcon } from '@/components/agent-icons'
 import { CopyButton } from '@/components/copy-button'
 import { useI18n } from '@/i18n'
 import { apiFetch } from '@/lib/api'
-import catalog from '@/data/agent-tools.json'
 import { isTerminalAgent, type AgentSetupBridge, type SetupError, type SetupFile } from '../../../shared/agent-setup'
 import { useRecentAgents } from './useRecentAgents'
+import { tools, surfaces, type Tool } from '@/lib/desktop-agents-data'
 import './desktop-agents.css'
 
-type Tool = typeof catalog[number]
 type Panel = 'details' | 'guide' | 'quit' | 'saved' | null
-const featured = ['claude', 'cline', 'opencode', 'codex', 'continue', 'aider']
-const tools = [...featured.map(id => catalog.find(tool => tool.id === id)!), ...catalog.filter(tool => !featured.includes(tool.id))]
-const surfaces: Record<string, string> = {
-  cline: 'Editor', continue: 'Editor', roo: 'Editor', cursor: 'Editor', generic: 'API',
-  kilo: 'Editor / CLI', opencode: 'CLI / Desktop', goose: 'CLI / Desktop', zcode: 'Desktop / CLI',
-  reasonix: 'CLI / Desktop', openclaw: 'Agent', hermes: 'Agent', dyad: 'Desktop',
-}
-
-export function desktopAgentBridge() {
-  return (window as Window & { __APP_AGENT_SETUP__?: AgentSetupBridge }).__APP_AGENT_SETUP__
-}
-
 function GatewayKey({ command }: { command?: string }) {
   const { t } = useI18n()
   const [show, setShow] = useState(false)

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { initDb, getSetting } from '../../db/index.js';
 import {
   SETTING_LICENSE_KEY,
@@ -25,11 +25,16 @@ beforeAll(() => {
   initDb(':memory:');
 });
 
+beforeEach(() => {
+  process.env.CATALOG_BASE_URL = 'https://catalog.test';
+});
+
 afterEach(() => {
   stopCatalogSync();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  delete process.env.CATALOG_BASE_URL;
 });
 
 describe('storeActivatedLicense', () => {

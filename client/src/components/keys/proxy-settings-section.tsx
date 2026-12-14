@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Globe } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useI18n } from '@/i18n'
-import { PLATFORMS, CUSTOM_GROUP } from './shared'
+import { PLATFORMS, CUSTOM_GROUP } from './shared-data'
 import type { ApiKey } from '../../../../shared/types'
 import type { ProxyMode } from '../../../../shared/types'
 import { proxyHost } from '@/lib/model-egress'
@@ -44,8 +44,7 @@ function hostOf(url: string): string {
 export function ProxySettingsSection() {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const [proxyUrl, setProxyUrl] = useState('')
-  const [proxyMode, setProxyMode] = useState<ProxyMode>('forward')
+  const [proxyDraft, setProxyDraft] = useState<{ source: string; url: string; mode: ProxyMode } | null>(null)
   const [fetchRelayToken, setFetchRelayToken] = useState('')
   const [fetchRelayTokenChanged, setFetchRelayTokenChanged] = useState(false)
 
@@ -78,14 +77,16 @@ export function ProxySettingsSection() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['fallback'] }),
   })
 
-  // Sync from server when the query refetches; keep the user's typed value
-  // in between (controlled input).
-  useEffect(() => {
-    if (data) {
-      setProxyUrl(storedUrl(data))
-      setProxyMode(data.proxyMode)
-    }
-  }, [data?.proxyUrl, data?.storedProxyUrl, data?.proxyMode])
+  // Keep drafts tied to the exact server snapshot; a refetch adopts new server
+  // values, while edits remain stable until that snapshot changes.
+  const proxySource = data ? `${storedUrl(data)}\u0000${data.proxyMode}` : ''
+  const proxyState = proxyDraft?.source === proxySource
+    ? proxyDraft
+    : { source: proxySource, url: data ? storedUrl(data) : '', mode: data?.proxyMode ?? 'forward' as ProxyMode }
+  const proxyUrl = proxyState.url
+  const proxyMode = proxyState.mode
+  const setProxyUrl = (url: string) => setProxyDraft({ ...proxyState, url })
+  const setProxyMode = (mode: ProxyMode) => setProxyDraft({ ...proxyState, mode })
 
   const saveProxy = useMutation({
     meta: { silenceToast: true },
@@ -93,8 +94,7 @@ export function ProxySettingsSection() {
       apiFetch<ProxySettings>('/api/settings/proxy', { method: 'PUT', body: JSON.stringify(body) }),
     onSuccess: (result: ProxySettings) => {
       queryClient.invalidateQueries({ queryKey: ['proxy-url'] })
-      setProxyUrl(storedUrl(result))
-      setProxyMode(result.proxyMode)
+      setProxyDraft({ source: `${storedUrl(result)}\u0000${result.proxyMode}`, url: storedUrl(result), mode: result.proxyMode })
       setFetchRelayToken('')
       setFetchRelayTokenChanged(false)
     },

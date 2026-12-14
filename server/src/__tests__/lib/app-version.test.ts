@@ -5,9 +5,8 @@ import { initDb } from '../../db/index.js';
 import { mintDashboardToken } from '../helpers/auth.js';
 import { getAppVersion, resetAppVersionCache } from '../../lib/app-version.js';
 
-// #703: the dashboard had no way to show which release it is. The number users
-// know the app by lives in desktop/package.json — server/package.json (0.2.x)
-// and the OpenAPI spec (0.4.x) both track something else and would be wrong.
+// #703: the dashboard needs the release version, not the server workspace
+// version. app.config.json is the release manifest used by this checkout.
 
 describe('app version resolution', () => {
   const saved = process.env.APP_VERSION;
@@ -38,11 +37,11 @@ describe('app version resolution', () => {
   it('falls back to the release manifest, and never to the server workspace version', async () => {
     const version = getAppVersion();
     expect(version).toMatch(/^\d+\.\d+\.\d+/);
-    const desktopPkg = JSON.parse(
+    const releaseManifest = JSON.parse(
       await import('node:fs/promises').then(fs =>
-        fs.readFile(new URL('../../../../desktop/package.json', import.meta.url), 'utf8')),
+        fs.readFile(new URL('../../../../app.config.json', import.meta.url), 'utf8')),
     ) as { version: string };
-    expect(version).toBe(desktopPkg.version);
+    expect(version).toBe(releaseManifest.version);
 
     const serverPkg = JSON.parse(
       await import('node:fs/promises').then(fs =>
@@ -50,7 +49,7 @@ describe('app version resolution', () => {
     ) as { version: string };
     // Guards the whole point of this resolver: if these ever coincide the test
     // still passes, but it fails loudly if someone repoints it at the server's.
-    if (serverPkg.version !== desktopPkg.version) {
+    if (serverPkg.version !== releaseManifest.version) {
       expect(version).not.toBe(serverPkg.version);
     }
   });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
 import { ChevronDown, ChevronLeft, Merge, Save, Split, Trash2 } from 'lucide-react'
@@ -451,14 +451,15 @@ function ProviderSettingsRow({
   // Per-model network route (#1947). Saved with the rest of the row.
   const savedMode = egressMode(model.egress)
   const savedProxyUrl = model.egress?.proxyUrl ?? ''
-  const [routeMode, setRouteMode] = useState<ModelEgressMode>(savedMode)
-  const [routeProxyUrl, setRouteProxyUrl] = useState(savedProxyUrl)
+  const [routeDraft, setRouteDraft] = useState<{ source: string; mode: ModelEgressMode; url: string } | null>(null)
+  const routeSource = `${model.modelDbId}\u0000${savedMode}\u0000${savedProxyUrl}`
+  const routeState = routeDraft?.source === routeSource ? routeDraft : { source: routeSource, mode: savedMode, url: savedProxyUrl }
+  const routeMode = routeState.mode
+  const routeProxyUrl = routeState.url
+  const setRouteMode = (mode: ModelEgressMode) => setRouteDraft({ ...routeState, mode })
+  const setRouteProxyUrl = (url: string) => setRouteDraft({ ...routeState, url })
   // Collapsed by default: most providers never need their own route.
   const [routeOpen, setRouteOpen] = useState(false)
-  useEffect(() => {
-    setRouteMode(savedMode)
-    setRouteProxyUrl(savedProxyUrl)
-  }, [model.modelDbId, savedMode, savedProxyUrl])
   const routeDirty = routeMode !== savedMode || (routeMode === 'proxy' && routeProxyUrl.trim() !== savedProxyUrl)
   const routeValue: ModelEgress | null = routeMode === 'inherit'
     ? null
@@ -482,10 +483,11 @@ function ProviderSettingsRow({
   }), [displayName, contextWindow, intelligenceRank, speedRank, sizeLabel, rpmLimit, rpdLimit,
     tpmLimit, tpdLimit, supportsVision, supportsTools, enabled])
 
-  const [form, setForm] = useState(() => modelSettingsForm(source))
-  useEffect(() => setForm(modelSettingsForm(source)), [modelDbId, source])
+  const sourceKey = JSON.stringify([modelDbId, source])
+  const [formDraft, setFormDraft] = useState<{ source: string; value: ReturnType<typeof modelSettingsForm> } | null>(null)
+  const form = formDraft?.source === sourceKey ? formDraft.value : modelSettingsForm(source)
   const setField = <K extends keyof typeof form>(key: K, value: typeof form[K]) =>
-    setForm(current => ({ ...current, [key]: value }))
+    setFormDraft({ source: sourceKey, value: { ...form, [key]: value } })
 
   const { patch, invalid, dirty } = reviewModelSettings(source, form)
   const canSave = ((dirty && patch !== null) || routeDirty) && !Object.values(invalid).some(Boolean) && !saving && !deleting

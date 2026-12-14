@@ -4,15 +4,15 @@ import { useEffect, useState, type ReactNode } from 'react'
 // vanishing — slides back down before unmounting (kept in the tree for the
 // duration of the exit animation).
 export function FloatingBar({ show, children }: { show: boolean; children: ReactNode }) {
-  const [render, setRender] = useState(show)
+  const [hidden, setHidden] = useState(!show)
+  if (show && hidden) setHidden(false)
   useEffect(() => {
-    if (show) {
-      setRender(true)
-      return
-    }
-    const t = setTimeout(() => setRender(false), 300) // match animation duration
+    if (show) return
+    const t = setTimeout(() => setHidden(true), 300) // match animation duration
     return () => clearTimeout(t)
   }, [show])
+  // The prop handles entry immediately; keepMounted only delays the exit.
+  const render = show || !hidden
   if (!render) return null
   return (
     <div

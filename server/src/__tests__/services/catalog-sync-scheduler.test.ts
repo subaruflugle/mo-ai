@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { initDb } from '../../db/index.js';
 import { startCatalogSync, stopCatalogSync } from '../../services/catalog-sync.js';
 import type { Scheduler } from '../../lib/scheduler.js';
@@ -30,9 +30,14 @@ describe('startCatalogSync / stopCatalogSync', () => {
     initDb(':memory:');
   });
 
+  beforeEach(() => {
+    process.env.CATALOG_BASE_URL = 'https://catalog.test';
+  });
+
   afterEach(() => {
     stopCatalogSync();
     delete process.env.CATALOG_SYNC_DISABLED;
+    delete process.env.CATALOG_BASE_URL;
   });
 
   it('registers a 10-second boot delay and a 12-hour interval', () => {

@@ -136,12 +136,13 @@ export default function FallbackPage() {
   })
   const isLoading = activePending || entriesLoading
 
-  // Staged edits are DISCARDED when the active chain changes, not just hidden
-  // (#1047): merely masking them meant switching A→B→A resurrected A's stale
-  // unsaved rows over freshly fetched data, with only a refresh clearing them.
-  useEffect(() => {
-    setStaged(prev => (prev && prev.profileId !== activeProfileId ? null : prev))
-  }, [activeProfileId])
+  // Discard staged rows during the render that observes a chain switch; this
+  // prevents A→B→A from resurrecting stale edits without an effect-driven render.
+  const [previousProfileId, setPreviousProfileId] = useState(activeProfileId)
+  if (previousProfileId !== activeProfileId) {
+    setPreviousProfileId(activeProfileId)
+    setStaged(null)
+  }
 
   const localEntries = staged && staged.profileId === activeProfileId ? staged.entries : null
   const setLocalEntries = (entries: FallbackEntry[] | null) =>

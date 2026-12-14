@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Layers, Search } from 'lucide-react'
 import { apiFetch } from '@/lib/api'
@@ -73,12 +73,20 @@ export default function FusionPage() {
   // best member. When off, one option per provider row, as before.
   const modelOptions = useMemo(() => buildModelOptions(availableModels, unifyOn), [availableModels, unifyOn])
 
-  const [mode, setMode] = useState<Mode>('auto')
-  const [models, setModels] = useState<string[]>([])
-  const [judge, setJudge] = useState<string>(JUDGE_AUTO)
-  const [k, setK] = useState<number>(4)
-  const [strategy, setStrategy] = useState<Strategy>('synthesize')
-  const [exposePanel, setExposePanel] = useState<boolean>(false)
+  type FusionDraft = { mode: Mode; models: string[]; judge: string; k: number; strategy: Strategy; exposePanel: boolean }
+  const [savedDraft, setSavedDraft] = useState<{ source: SavedFusionConfig; value: FusionDraft } | null>(null)
+  const sourceConfig = data?.config
+  const draftState: FusionDraft = sourceConfig
+    ? (savedDraft?.source === sourceConfig ? savedDraft.value : { mode: sourceConfig.mode, models: sourceConfig.models, judge: sourceConfig.judge ?? JUDGE_AUTO, k: sourceConfig.k, strategy: sourceConfig.strategy, exposePanel: sourceConfig.expose_panel })
+    : (savedDraft?.value ?? { mode: 'auto', models: [], judge: JUDGE_AUTO, k: 4, strategy: 'synthesize', exposePanel: false })
+  const updateDraft = (update: Partial<FusionDraft>) => setSavedDraft({ source: sourceConfig ?? ({} as SavedFusionConfig), value: { ...draftState, ...update } })
+  const { mode, models, judge, k, strategy, exposePanel } = draftState
+  const setMode = (value: Mode) => updateDraft({ mode: value })
+  const setModels = (value: string[] | ((current: string[]) => string[])) => updateDraft({ models: typeof value === 'function' ? value(models) : value })
+  const setJudge = (value: string) => updateDraft({ judge: value })
+  const setK = (value: number) => updateDraft({ k: value })
+  const setStrategy = (value: Strategy) => updateDraft({ strategy: value })
+  const setExposePanel = (value: boolean) => updateDraft({ exposePanel: value })
   const [panelQuery, setPanelQuery] = useState('')
   const [panelProvider, setPanelProvider] = useState<string>(PROVIDER_ALL)
 
@@ -89,17 +97,6 @@ export default function FusionPage() {
     () => filterFusionModels(modelOptions, panelQuery, panelProvider === PROVIDER_ALL ? null : panelProvider),
     [modelOptions, panelQuery, panelProvider],
   )
-
-  // Hydrate local state from the server once it loads.
-  useEffect(() => {
-    if (!data) return
-    setMode(data.config.mode)
-    setModels(data.config.models)
-    setJudge(data.config.judge ?? JUDGE_AUTO)
-    setK(data.config.k)
-    setStrategy(data.config.strategy)
-    setExposePanel(data.config.expose_panel)
-  }, [data])
 
   const maxK = data?.maxK ?? 8
 

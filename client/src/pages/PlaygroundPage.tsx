@@ -753,23 +753,36 @@ export default function PlaygroundPage() {
         if (!tl.startsWith('data:')) continue
         const d = tl.slice(5).trim()
         if (d === '[DONE]') continue
-        let obj: any
-        try { obj = JSON.parse(d) } catch { continue }
-        if (obj._fusion) {
-          if (obj._fusion.event === 'panel') {
-            panel.push({ platform: obj._fusion.platform, model: obj._fusion.model, status: obj._fusion.status, content: obj._fusion.content, error: obj._fusion.error })
-          } else if (obj._fusion.event === 'judge') {
-            judge = { platform: obj._fusion.platform, model: obj._fusion.model }
+        let parsed: unknown
+        try { parsed = JSON.parse(d) } catch { continue }
+        if (!parsed || typeof parsed !== 'object') continue
+        const obj = parsed as Record<string, unknown>
+        const fusion = obj._fusion
+        if (fusion && typeof fusion === 'object') {
+          const detail = fusion as Record<string, unknown>
+          if (detail.event === 'panel' && typeof detail.platform === 'string' && typeof detail.model === 'string') {
+            panel.push({
+              platform: detail.platform,
+              model: detail.model,
+              status: detail.status === 'ok' || detail.status === 'failed' ? detail.status : undefined,
+              content: typeof detail.content === 'string' ? detail.content : undefined,
+              error: typeof detail.error === 'string' ? detail.error : undefined,
+            })
+          } else if (detail.event === 'judge' && typeof detail.platform === 'string' && typeof detail.model === 'string') {
+            judge = { platform: detail.platform, model: detail.model }
           }
           flush(true)
         } else if (obj.error) {
           // An error bubble, not a reply: it is shown and saved as one, and
           // never replayed to the model on the next turn.
-          failure = String(obj.error.message ?? t('common.unknownError'))
+          const error = typeof obj.error === 'object' && obj.error !== null ? obj.error as Record<string, unknown> : {}
+          failure = String(error.message ?? t('common.unknownError'))
           flush(true)
-        } else if (obj.choices) {
-          const delta = obj.choices[0]?.delta?.content
-          if (delta) { finalContent += delta; flush(true) }
+        } else if (Array.isArray(obj.choices)) {
+          const choice = obj.choices[0]
+          const delta = choice && typeof choice === 'object' ? (choice as Record<string, unknown>).delta : undefined
+          const content = delta && typeof delta === 'object' ? (delta as Record<string, unknown>).content : undefined
+          if (typeof content === 'string' && content) { finalContent += content; flush(true) }
         }
       }
     }
@@ -966,7 +979,7 @@ export default function PlaygroundPage() {
         content: toMessageContent(m.content, await resolveImagesForRequest(m.images)),
       })))
       if (controller.signal.aborted) return
-      const body: any = {
+      const body: Record<string, unknown> = {
         messages: [
           ...(sysPrompt ? [{ role: 'system', content: sysPrompt }] : []),
           ...(searchContext ? [{ role: 'system', content: searchContext }] : []),
@@ -1067,15 +1080,15 @@ export default function PlaygroundPage() {
       }]
       setMessages(answered)
       await save(answered)
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Clearing the chat (or leaving the page) aborts the stream on purpose —
       // that is not a failure to report, and the transcript it belonged to is
       // already gone.
-      if (err?.name === 'AbortError' || controller.signal.aborted) return
+      if ((err instanceof Error && err.name === 'AbortError') || controller.signal.aborted) return
       const failed: ChatMessage[] = [...newMessages, {
         role: 'assistant',
         isError: true,
-        content: err.message,
+        content: err instanceof Error ? err.message : String(err),
       }]
       setMessages(failed)
       await save(failed)
