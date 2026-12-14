@@ -20,7 +20,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: a05ebe5811eaf55b865460ba85556c3b
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Deploy
