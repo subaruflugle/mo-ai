@@ -18,6 +18,9 @@ on:
       - 'scripts/set-app-name.mjs'
       - '.github/workflows/android-apk.yml'
 
+permissions:
+  contents: write   # needed to publish the APK as a release
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -60,3 +63,17 @@ jobs:
           name: app-apk
           path: client/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # A release link is the easiest way to download the APK straight onto a phone.
+      - name: Publish APK to a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SLUG=$(node -p "require('./app.config.json').appSlug")
+          NAME=$(node -p "process.env.APP_NAME || require('./app.config.json').appName")
+          cp client/android/app/build/outputs/apk/debug/app-debug.apk "$SLUG.apk"
+          gh release delete apk-latest --cleanup-tag --yes || true
+          gh release create apk-latest "$SLUG.apk" \
+            --title "$NAME (Android APK)" \
+            --notes "Debug-signed APK built from commit $GITHUB_SHA. Open this page on your phone and download $SLUG.apk." \
+            --prerelease
