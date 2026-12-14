@@ -23,6 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_NAME: ${{ inputs.app_name || vars.APP_NAME }}
+      # Optional: build the Supabase chat MVP instead of the server dashboard.
+      VITE_SUPABASE_MVP: ${{ vars.VITE_SUPABASE_MVP }}
+      VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
     steps:
       - uses: actions/checkout@v4
 

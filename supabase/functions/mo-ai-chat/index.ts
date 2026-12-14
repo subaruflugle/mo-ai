@@ -85,7 +85,7 @@ Deno.serve(async (request: Request) => {
         'Authorization': `Bearer ${providerKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ model, messages, max_tokens: 700, stream: false }),
+      body: JSON.stringify({ model, messages, max_completion_tokens: 700, stream: false }),
       signal: AbortSignal.timeout(90_000),
     })
   } catch {

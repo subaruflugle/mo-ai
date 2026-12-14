@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createClient } from '@supabase/supabase-js'
 import type { Session } from '@supabase/supabase-js'
+import { APP_NAME } from './lib/app-config'
 import './supabase-mvp.css'
 
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -44,7 +45,12 @@ export default function SupabaseMvpApp() {
   const [notice, setNotice] = useState('')
   const [problem, setProblem] = useState('')
 
+  const bottomRef = useRef<HTMLDivElement>(null)
   const chatAvailable = useMemo(() => Boolean(supabase && session && providerKey.trim()), [session, providerKey])
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' })
+  }, [messages, chatBusy])
 
   useEffect(() => {
     if (!supabase) return
@@ -142,7 +148,7 @@ export default function SupabaseMvpApp() {
   }
 
   if (!configReady) {
-    return <main className="mvp-page" dir="rtl"><section className="mvp-card"><h1>Mo AI</h1><p>إعداد Supabase غير مكتمل في نسخة التطبيق. يلزم بناء التطبيق بعنوان المشروع ومفتاحه العام.</p></section></main>
+    return <main className="mvp-page" dir="rtl"><section className="mvp-card"><h1>{APP_NAME}</h1><p>إعداد Supabase غير مكتمل في نسخة التطبيق. يلزم بناء التطبيق بعنوان المشروع ومفتاحه العام.</p></section></main>
   }
 
   if (loadingSession) return <main className="mvp-page" dir="rtl"><div className="mvp-loading">جارٍ الاتصال بـ Supabase…</div></main>
@@ -151,7 +157,7 @@ export default function SupabaseMvpApp() {
     return (
       <main className="mvp-page" dir="rtl">
         <section className="mvp-card mvp-auth-card">
-          <div className="mvp-brand"><span className="mvp-mark">M</span><div><h1>Mo AI</h1><p>دردشة أولية بمفتاحك الخاص</p></div></div>
+          <div className="mvp-brand"><span className="mvp-mark">{Array.from(APP_NAME)[0]}</span><div><h1>{APP_NAME}</h1><p>دردشة أولية بمفتاحك الخاص</p></div></div>
           <div className="mvp-switch" role="tablist" aria-label="نوع الحساب">
             <button type="button" className={authMode === 'signup' ? 'active' : ''} onClick={() => { setAuthMode('signup'); setProblem(''); setNotice('') }}>إنشاء حساب</button>
             <button type="button" className={authMode === 'signin' ? 'active' : ''} onClick={() => { setAuthMode('signin'); setProblem(''); setNotice('') }}>تسجيل الدخول</button>
@@ -172,7 +178,7 @@ export default function SupabaseMvpApp() {
   return (
     <main className="mvp-page mvp-chat-page" dir="rtl">
       <header className="mvp-topbar">
-        <div className="mvp-brand"><span className="mvp-mark">M</span><div><h1>Mo AI</h1><p>نسخة تجريبية</p></div></div>
+        <div className="mvp-brand"><span className="mvp-mark">{Array.from(APP_NAME)[0]}</span><div><h1>{APP_NAME}</h1><p>نسخة تجريبية</p></div></div>
         <button className="mvp-quiet" type="button" onClick={() => void handleSignOut()}>تسجيل الخروج</button>
       </header>
       <section className="mvp-keybar">
@@ -185,9 +191,9 @@ export default function SupabaseMvpApp() {
           <div className="mvp-empty"><span className="mvp-empty-icon">✦</span><h2>أهلًا بك</h2><p>اكتب رسالتك للبدء. تأكد من إدخال مفتاح OpenAI صالح.</p></div>
         ) : (
           <div className="mvp-messages" aria-live="polite">
-            {messages.map((message, index) => <article key={`${index}-${message.role}`} className={`mvp-message ${message.role}`}><span>{message.role === 'user' ? 'أنت' : 'Mo AI'}</span><p>{message.content}</p></article>)}
+            {messages.map((message, index) => <article key={`${index}-${message.role}`} className={`mvp-message ${message.role}`}><span>{message.role === 'user' ? 'أنت' : APP_NAME}</span><p>{message.content}</p></article>)}
             {chatBusy && <div className="mvp-thinking">يفكر…</div>}
-            <div id="mvp-bottom" />
+            <div ref={bottomRef} />
           </div>
         )}
         {problem && <div className="mvp-error mvp-chat-error">{problem}</div>}
