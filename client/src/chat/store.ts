@@ -1,0 +1,66 @@
+import type { Conversation } from './types'
+
+const K_CONVS = 'mc_convs_v2'
+const K_CURRENT = 'mc_current_v2'
+const K_SELECTED = 'mc_selected_v1'
+const K_BLOCKED = 'mc_blocked_v1'   // model id -> epoch ms when it should work again ('*' = every model)
+const K_UID = 'mc_uid_v1'
+const MAX_CONVS = 60
+const MAX_TURNS = 40
+
+function read<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : fallback
+  } catch { return fallback }
+}
+function write(key: string, value: unknown): boolean {
+  try { localStorage.setItem(key, JSON.stringify(value)); return true } catch { return false }
+}
+
+export function randomId(): string {
+  try { return crypto.randomUUID() } catch { /* older WebViews */ }
+  return Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2)
+}
+
+/** Anonymous per-install id, used only to count the daily limit. */
+export function getUid(): string {
+  const existing = read<string>(K_UID, '')
+  if (/^[A-Za-z0-9_-]{16,64}$/.test(existing)) return existing
+  const fresh = randomId()
+  write(K_UID, fresh)
+  return fresh
+}
+
+export function loadConversations(): Conversation[] {
+  const list = read<Conversation[]>(K_CONVS, [])
+  // A reload cannot resume in-flight requests: show them as failed so they can be retried.
+  return list.map(c => ({
+    ...c,
+    turns: c.turns.map(t => ({
+      ...t,
+      drafts: Object.fromEntries(Object.entries(t.drafts).map(([id, d]) => [
+        id, d.status === 'loading' ? { status: 'error' as const, error: 'انقطع الطلب.' } : d,
+      ])),
+      answer: t.answer.status === 'loading'
+        ? { status: 'error' as const, error: 'انقطع الطلب. اضغط إعادة المحاولة.' }
+        : t.answer,
+    })),
+  }))
+}
+
+export function saveConversations(list: Conversation[]): void {
+  const pinned = list.filter(c => c.pinned)
+  const rest = list.filter(c => !c.pinned).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, Math.max(0, MAX_CONVS - pinned.length))
+  const kept = [...pinned, ...rest].map(c => ({ ...c, turns: c.turns.slice(-MAX_TURNS) }))
+  if (write(K_CONVS, kept)) return
+  // Storage full: keep the conversations but drop the per-model drafts.
+  write(K_CONVS, kept.map(c => ({ ...c, turns: c.turns.map(t => ({ ...t, drafts: {} })) })))
+}
+
+export const loadCurrent = () => read<string | null>(K_CURRENT, null)
+export const saveCurrent = (id: string | null) => { write(K_CURRENT, id) }
+export const loadSelected = () => read<string[]>(K_SELECTED, [])
+export const saveSelected = (ids: string[]) => { write(K_SELECTED, ids) }
+export const loadBlocked = () => read<Record<string, number>>(K_BLOCKED, {})
+export const saveBlocked = (b: Record<string, number>) => { write(K_BLOCKED, b) }

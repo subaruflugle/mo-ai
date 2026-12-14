@@ -3,5 +3,8 @@
   "main": "index.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  "ai": { "binding": "AI" }
+  "ai": { "binding": "AI" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "mo-ai-usage", "database_id": "3907ed45-e301-42d3-93c5-c4206e00a162" }
+  ]
 }

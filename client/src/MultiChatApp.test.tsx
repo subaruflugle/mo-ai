@@ -4,12 +4,12 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 const MODELS = [
-  { id: 'm/a', label: 'Alpha', maker: 'X' },
-  { id: 'm/b', label: 'Beta', maker: 'Y' },
+  { id: '@cf/openai/gpt-oss-120b', label: 'Alpha', maker: 'X' },
+  { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Beta', maker: 'Y' },
   { id: 'm/c', label: 'Gamma', maker: 'Z' },
 ]
 type Msg = { role: string; content: string }
-type Call = { model: string; messages: Msg[] }
+type Call = { uid: string; model: string; messages: Msg[] }
 
 let root: Root
 let container: HTMLDivElement
@@ -28,16 +28,19 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-function mockApi(handler: (model: string) => Response) {
+function mockApi(handler: (call: Call) => Response) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    if (String(url).endsWith('/api/models')) return new Response(JSON.stringify({ models: MODELS }), { status: 200 })
+    const u = String(url)
+    if (u.endsWith('/api/models')) return new Response(JSON.stringify({ models: MODELS, dailyLimit: 100 }), { status: 200 })
+    if (u.includes('/api/usage')) return new Response(JSON.stringify({ limit: 100, used: {} }), { status: 200 })
     const body = JSON.parse(String(init?.body)) as Call
     calls.push(body)
-    return handler(body.model)
+    return handler(body)
   }))
   return calls
 }
+const ok = (answer: string) => new Response(JSON.stringify({ answer, ms: 10, remaining: 99, limit: 100 }), { status: 200 })
 
 async function flush() { await act(async () => { await new Promise(r => setTimeout(r, 0)) }) }
 
@@ -55,6 +58,7 @@ const button = (label: string) =>
 const box = () => container.querySelector('textarea') as HTMLTextAreaElement
 const sendBtn = () => container.querySelector('button[aria-label="إرسال"]') as HTMLButtonElement
 
+async function click(el: Element) { await act(async () => { (el as HTMLElement).click() }); await flush() }
 async function type(value: string) {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
@@ -62,78 +66,91 @@ async function type(value: string) {
     box().dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-async function click(el: HTMLElement) { await act(async () => { el.click() }); await flush() }
+async function send(value: string) {
+  await type(value)
+  await click(sendBtn())
+  await flush(); await flush(); await flush()
+}
+async function selectAll() {
+  await click(button('▾'))
+  await click(button('كل النماذج'))
+  await click(button('تم'))
+}
 
 describe('MultiChatApp', () => {
-  it('selects two models by default and asks each one in parallel', async () => {
-    const calls = mockApi(model => new Response(JSON.stringify({ answer: `reply ${model}`, ms: 1200 }), { status: 200 }))
+  it('sends a stable anonymous uid and answers directly with one model', async () => {
+    const calls = mockApi(c => ok(`رد ${c.model}`))
     await mount()
-    expect(text()).toContain('Alpha')
-    await type('hello')
-    await click(sendBtn())
-    expect(text()).toContain('reply m/a')
-    expect(text()).toContain('reply m/b')
-    expect(calls.map(c => c.model).sort()).toEqual(['m/a', 'm/b'])
-    expect(calls.every(c => c.messages.at(-1)?.content === 'hello')).toBe(true)
+    await send('مرحبا')
+    expect(calls).toHaveLength(1)
+    expect(calls[0].uid).toMatch(/^[A-Za-z0-9_-]{16,64}$/)
+    expect(text()).toContain('مرحبا')
+    expect(text()).toContain('رد @cf/openai/gpt-oss-120b')
+    await send('تاني')
+    expect(calls[1].uid).toBe(calls[0].uid)
   })
 
-  it('lets the user add a model to the group, and one failure does not block the rest', async () => {
-    mockApi(model => model === 'm/b'
-      ? new Response(JSON.stringify({ error: 'مزدحم' }), { status: 502 })
-      : new Response(JSON.stringify({ answer: `ok ${model}` }), { status: 200 }))
+  it('with several models drafts in parallel then merges into one answer', async () => {
+    const calls = mockApi(c => c.messages[0].content.includes('المسودة 1') ? ok('الرد النهائي') : ok(`مسودة ${c.model}`))
     await mount()
-    await click(button('Gamma'))
-    await type('q')
-    await click(sendBtn())
-    expect(text()).toContain('ok m/a')
-    expect(text()).toContain('ok m/c')
-    expect(text()).toContain('مزدحم')
+    await selectAll()
+    await send('سؤال')
+    expect(calls).toHaveLength(4) // 3 drafts + 1 merge
+    const merge = calls[3]
+    expect(merge.model).toBe('@cf/openai/gpt-oss-120b')
+    expect(merge.messages).toHaveLength(1)
+    expect(text()).toContain('الرد النهائي')
+    expect(text()).toContain('عرض ردود النماذج')
   })
 
-  it('keeps every model on its own side of the conversation for follow-ups', async () => {
-    const calls = mockApi(model => new Response(JSON.stringify({ answer: `A-${model}` }), { status: 200 }))
+  it('falls back to the next model when the merge model fails', async () => {
+    const calls = mockApi(c => {
+      const isMerge = c.messages[0].content.includes('المسودة 1')
+      if (isMerge && c.model === '@cf/openai/gpt-oss-120b') return new Response(JSON.stringify({ error: 'x', code: 'error' }), { status: 502 })
+      return isMerge ? ok('دمج بديل') : ok(`مسودة ${c.model}`)
+    })
     await mount()
-    await type('first')
-    await click(sendBtn())
-    await type('second')
-    await click(sendBtn())
-    const followUp = calls.find(c => c.model === 'm/a' && c.messages.length === 3)!
-    expect(followUp.messages.map(m => m.content)).toEqual(['first', 'A-m/a', 'second'])
+    await selectAll()
+    await send('سؤال')
+    expect(text()).toContain('دمج بديل')
+    expect(calls.filter(c => c.messages[0].content.includes('المسودة 1')).map(c => c.model)[1]).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast')
   })
 
-  it('cannot send when no model is selected', async () => {
-    const calls = mockApi(() => new Response('{}', { status: 200 }))
+  it('pauses a model that hit the daily limit and shows when it returns', async () => {
+    mockApi(() => new Response(JSON.stringify({ error: 'خلص الحد اليومي', code: 'limit', retryAfter: 3600 }), { status: 429 }))
     await mount()
-    await click(button('مسح'))
-    await type('x')
+    await send('سؤال')
+    expect(text()).toContain('خلص الحد اليومي')
+    expect(text()).toContain('سيعمل مجددًا بعد')
     expect(sendBtn().disabled).toBe(true)
-    expect(calls.length).toBe(0)
+    await click(button('▾'))
+    expect(text()).toContain('متوقف')
   })
 
-  it('pauses a model whose daily quota ran out and says when it will work again', async () => {
-    mockApi(model => model === 'm/a'
-      ? new Response(JSON.stringify({ error: 'انتهت الحصة', code: 'quota', retryAfter: 3 * 3600 + 20 * 60 }), { status: 502 })
-      : new Response(JSON.stringify({ answer: `ok ${model}` }), { status: 200 }))
+  it('keeps conversations in the drawer, pins and deletes them', async () => {
+    mockApi(c => ok(`رد ${c.model}`))
     await mount()
-    await type('q')
-    await click(sendBtn())
-    expect(text()).toContain('سيعمل مجددًا بعد 3 ساعة و20 دقيقة')
-    expect(text()).toContain('ok m/b')
-    const alpha = button('Alpha')
-    expect(alpha.disabled).toBe(true)
-    expect(alpha.textContent).toContain('يعود بعد')
+    await send('أول دردشة')
+    await click(button('دردشة جديدة'))
+    await send('تاني دردشة')
+    await click(container.querySelector('button[aria-label="القائمة"]')!)
+    expect(text()).toContain('أول دردشة')
+    expect(text()).toContain('تاني دردشة')
+    await click(container.querySelectorAll('button[aria-label="تثبيت"]')[0])
+    expect(text()).toContain('المثبّتة')
+    await click(container.querySelector('button[aria-label="حذف"]')!)
+    expect(text()).toContain('حذف هذه الدردشة؟')
+    await click(button('حذف'))
+    expect(JSON.parse(localStorage.getItem('mc_convs_v2')!)).toHaveLength(1)
   })
 
-  it('keeps the last conversation and can resume it after starting a new one', async () => {
-    mockApi(model => new Response(JSON.stringify({ answer: `saved ${model}` }), { status: 200 }))
+  it('restores the last conversation after a reload', async () => {
+    mockApi(c => ok(`رد ${c.model}`))
     await mount()
-    await type('remember me')
-    await click(sendBtn())
-    expect(text()).toContain('saved m/a')
-    await click(button('محادثة جديدة'))
-    expect(text()).not.toContain('saved m/a')
-    await click(button('متابعة آخر محادثة'))
-    expect(text()).toContain('remember me')
-    expect(text()).toContain('saved m/a')
+    await send('رسالة محفوظة')
+    act(() => root.unmount())
+    root = createRoot(container)
+    await mount()
+    expect(text()).toContain('رسالة محفوظة')
   })
 })
