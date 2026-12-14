@@ -27,7 +27,7 @@
     "cors": "^2.8.5",
     "dotenv": "^17.4.2",
     "express": "^5.1.0",
-    "helmet": "^8.1.0",
+    "helmet": "^9.0.0",
     "multer": "^2.5.0",
     "openid-client": "^6.9.1",
     "sharp": "^0.35.5",
