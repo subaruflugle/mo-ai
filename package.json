@@ -19,7 +19,7 @@
     "db:migration:fresh": "npm run db:migration:fresh -w server",
     "db:migration:status": "npm run db:migration:status -w server",
     "db:migration:create": "npm run db:migration:create -w server",
-    "android:sync": "npm run build -w client && node scripts/set-app-name.mjs && npm run cap:sync -w client",
+    "android:sync": "npm run build -w client -- --mode android && node scripts/set-app-name.mjs && npm run cap:sync -w client",
     "android:name": "node scripts/set-app-name.mjs"
   },
   "devDependencies": {
