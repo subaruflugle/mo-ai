@@ -48,16 +48,18 @@ export function mergePrompt(question: string, drafts: string[]): string {
   ].join('\n')
 }
 
-export function formatWait(ms: number): string {
+export function formatWait(ms: number, lang: 'ar' | 'en' = 'ar'): string {
   const mins = Math.max(1, Math.ceil(ms / 60000))
-  if (mins < 60) return `${mins} دقيقة`
+  const ar = lang === 'ar'
+  if (mins < 60) return ar ? `${mins} دقيقة` : `${mins} min`
   const h = Math.floor(mins / 60)
   const m = mins % 60
-  return m ? `${h} ساعة و${m} دقيقة` : `${h} ساعة`
+  if (ar) return m ? `${h} ساعة و${m} دقيقة` : `${h} ساعة`
+  return m ? `${h} h ${m} min` : `${h} h`
 }
 
-export function clockTime(ts: number): string {
-  return new Date(ts).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit' })
+export function clockTime(ts: number, lang: 'ar' | 'en' = 'ar'): string {
+  return new Date(ts).toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: 'numeric', minute: '2-digit' })
 }
 
 /** Next 00:00 UTC, when daily limits and the free allocation reset. */

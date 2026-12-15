@@ -11,6 +11,7 @@ const config: CapacitorConfig = {
   appId: process.env.APP_ID?.trim() || cfg.appId,
   appName: process.env.APP_NAME?.trim() || cfg.appName,
   webDir: 'dist',
+  backgroundColor: '#1F1E1D',
   server: { androidScheme: 'https' },
   android: {
     // The server you connect to may be plain http on a LAN.

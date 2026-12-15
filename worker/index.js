@@ -32,7 +32,12 @@ const MAX_TOKENS = 3000;
 const PER_MINUTE = 60;           // requests per IP per minute (best effort, per isolate)
 const TIMEOUT_MS = 90000;
 const UID_RE = /^[A-Za-z0-9_-]{16,64}$/;
-const SYSTEM = 'أنت مساعد ذكي. أجب بلغة المستخدم نفسها بوضوح وإيجاز.';
+// Each model is told what it really is, otherwise most of them claim to be ChatGPT.
+function systemPrompt(m) {
+  return 'أنت ' + m.label + '، نموذج ذكاء اصطناعي من ' + m.maker + '، وتعمل داخل تطبيق Mo AI. ' +
+    'إذا سُئلت عن هويتك فقل ذلك بصدق، ولا تدّعِ أبدًا أنك ChatGPT أو من OpenAI إلا إن كنت فعلًا كذلك. ' +
+    'أجب بلغة المستخدم نفسها بوضوح وإيجاز.';
+}
 
 const hits = new Map();
 
@@ -141,7 +146,7 @@ async function handleChat(request, env, ctx) {
   }
 
   let total = 0;
-  const messages = [{ role: 'system', content: SYSTEM }];
+  const messages = [{ role: 'system', content: systemPrompt(model) }];
   for (const raw of body.messages) {
     if (!raw || (raw.role !== 'user' && raw.role !== 'assistant') || typeof raw.content !== 'string' || !raw.content.trim()) {
       return json({ error: 'صيغة الرسائل غير صالحة.' }, 400);

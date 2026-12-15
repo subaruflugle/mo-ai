@@ -4,6 +4,8 @@ import { APP_NAME } from './lib/app-config'
 import { ApkUpdater, checkForUpdate } from './lib/updater'
 import type { UpdateInfo } from './lib/updater'
 import logo from './assets/logo.png'
+import { STRINGS } from './chat/i18n'
+import { loadLang, loadTheme } from './chat/store'
 import './multichat.css'
 
 type Phase = 'idle' | 'downloading' | 'ready' | 'error'
@@ -14,6 +16,10 @@ export default function UpdateGate({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<Phase>('idle')
   const [percent, setPercent] = useState(0)
   const [message, setMessage] = useState('')
+  const lang = loadLang()
+  const t = STRINGS[lang]
+  const themePref = loadTheme()
+  const theme = themePref === 'system' ? (window.matchMedia?.('(prefers-color-scheme: dark)').matches === false ? 'light' : 'dark') : themePref
 
   useEffect(() => {
     let alive = true
@@ -49,19 +55,19 @@ export default function UpdateGate({ children }: { children: ReactNode }) {
 
   if (!update) return <>{children}</>
   return (
-    <main className="mc-page mc-update" dir="rtl">
+    <main className="mc-page mc-update" dir={lang === 'ar' ? 'rtl' : 'ltr'} data-theme={theme}>
       <img src={logo} alt="" className="mc-update-logo" />
-      <h1>تحديث جديد متاح</h1>
-      <p className="mc-muted">لازم تحدّث {APP_NAME} إلى الإصدار {update.name} علشان تكمل استخدامه.</p>
+      <h1>{t.updateTitle}</h1>
+      <p className="mc-muted">{t.updateBody(APP_NAME, update.name)}</p>
       {update.notes && <pre className="mc-update-notes">{update.notes}</pre>}
       {phase === 'downloading' && (
         <div className="mc-progress" role="progressbar" aria-valuenow={percent}><i style={{ width: `${percent}%` }} /><span>{percent}%</span></div>
       )}
       {message && <p className="mc-error">{message}</p>}
       {phase === 'ready'
-        ? <button type="button" className="mc-primary" onClick={() => void install()}>تثبيت التحديث</button>
+        ? <button type="button" className="mc-primary" onClick={() => void install()}>{t.installUpdate}</button>
         : <button type="button" className="mc-primary" disabled={phase === 'downloading'} onClick={() => void start()}>
-            {phase === 'downloading' ? 'جارٍ التحميل…' : phase === 'error' ? 'إعادة المحاولة' : 'تحديث الآن'}
+            {phase === 'downloading' ? t.updating : phase === 'error' ? t.retry : t.updateNow}
           </button>}
     </main>
   )

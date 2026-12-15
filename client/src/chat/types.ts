@@ -33,6 +33,15 @@ export interface Conversation {
   id: string
   title: string
   pinned: boolean
+  projectId?: string
   updatedAt: number
   turns: Turn[]
 }
+
+export interface Project {
+  id: string
+  name: string
+  createdAt: number
+}
+
+export type ThemePref = 'dark' | 'light' | 'system'

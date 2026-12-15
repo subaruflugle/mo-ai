@@ -74,8 +74,22 @@ async function send(value: string) {
 async function selectAll() {
   await click(button('▾'))
   await click(button('كل النماذج'))
-  await click(button('تم'))
+  await click(button('تأكيد الاختيار'))
 }
+const labelBtn = (label: string) => container.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement
+async function setInput(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+async function longPress(row: Element) {
+  await act(async () => { row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 100 })) })
+  await flush()
+}
+const menuItem = (label: string) =>
+  [...container.querySelectorAll('[role="menuitem"]')].find(b => b.textContent?.includes(label)) as HTMLButtonElement
 
 describe('MultiChatApp', () => {
   it('sends a stable anonymous uid and answers directly with one model', async () => {
@@ -96,9 +110,8 @@ describe('MultiChatApp', () => {
     await selectAll()
     await send('سؤال')
     expect(calls).toHaveLength(4) // 3 drafts + 1 merge
-    const merge = calls[3]
-    expect(merge.model).toBe('@cf/openai/gpt-oss-120b')
-    expect(merge.messages).toHaveLength(1)
+    expect(calls[3].model).toBe('@cf/openai/gpt-oss-120b')
+    expect(calls[3].messages).toHaveLength(1)
     expect(text()).toContain('الرد النهائي')
     expect(text()).toContain('عرض ردود النماذج')
   })
@@ -127,21 +140,67 @@ describe('MultiChatApp', () => {
     expect(text()).toContain('متوقف')
   })
 
-  it('keeps conversations in the drawer, pins and deletes them', async () => {
+  it('long-press menu pins, renames and deletes a chat', async () => {
     mockApi(c => ok(`رد ${c.model}`))
     await mount()
     await send('أول دردشة')
-    await click(button('دردشة جديدة'))
+    await click(labelBtn('دردشة جديدة'))
     await send('تاني دردشة')
-    await click(container.querySelector('button[aria-label="القائمة"]')!)
-    expect(text()).toContain('أول دردشة')
-    expect(text()).toContain('تاني دردشة')
-    await click(container.querySelectorAll('button[aria-label="تثبيت"]')[0])
+    const titles = () => [...container.querySelectorAll('.mc-conv-title')]
+    expect(titles()).toHaveLength(2)
+
+    await longPress(titles().find(r => r.textContent?.includes('أول'))!)
+    await click(menuItem('تثبيت'))
     expect(text()).toContain('المثبّتة')
-    await click(container.querySelector('button[aria-label="حذف"]')!)
-    expect(text()).toContain('حذف هذه الدردشة؟')
-    await click(button('حذف'))
+
+    await longPress(titles().find(r => r.textContent?.includes('أول'))!)
+    await click(menuItem('إعادة تسمية'))
+    await setInput(container.querySelector('.mc-modal input') as HTMLInputElement, 'اسم جديد')
+    await click(container.querySelector('.mc-modal button[type="submit"]')!)
+    expect(text()).toContain('اسم جديد')
+
+    await longPress(titles().find(r => r.textContent?.includes('تاني'))!)
+    await click(menuItem('حذف'))
+    expect(text()).toContain('حذف الدردشة؟')
+    await click(container.querySelector('.mc-modal .mc-btn.danger')!)
     expect(JSON.parse(localStorage.getItem('mc_convs_v2')!)).toHaveLength(1)
+  })
+
+  it('creates a project from the "add to project" menu and lists the chat inside it', async () => {
+    mockApi(c => ok(`رد ${c.model}`))
+    await mount()
+    await send('دردشة المشروع')
+    await longPress(container.querySelector('.mc-conv-title')!)
+    await click(menuItem('إضافة إلى مشروع'))
+    await click(button('مشروع جديد'))
+    await setInput(container.querySelector('.mc-modal input') as HTMLInputElement, 'عملي')
+    await click(container.querySelector('.mc-modal button[type="submit"]')!)
+    expect(JSON.parse(localStorage.getItem('mc_projects_v1')!)).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem('mc_convs_v2')!)[0].projectId).toBeTruthy()
+
+    await click(container.querySelector('nav.mc-nav button:nth-child(2)')!)
+    expect(text()).toContain('عملي')
+    await click(container.querySelector('.mc-card')!)
+    expect(container.querySelector('.mc-page-body .mc-conv-title')?.textContent).toContain('دردشة المشروع')
+  })
+
+  it('settings switch the language and theme', async () => {
+    mockApi(c => ok(`رد ${c.model}`))
+    await mount()
+    expect(text()).toContain('كيف أساعدك اليوم؟')
+    await click(labelBtn('الإعدادات'))
+    await click(button('English'))
+    expect(text()).toContain('How can I help you today?')
+    expect(JSON.parse(localStorage.getItem('mc_lang_v1')!)).toBe('en')
+    await click(button('Light'))
+    expect(container.querySelector('.mc-page')?.getAttribute('data-theme')).toBe('light')
+  })
+
+  it('limits a message to 5000 characters', async () => {
+    mockApi(c => ok(`رد ${c.model}`))
+    await mount()
+    await type('ا'.repeat(6000))
+    expect(box().value.length).toBe(5000)
   })
 
   it('restores the last conversation after a reload', async () => {

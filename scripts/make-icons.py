@@ -37,3 +37,17 @@ logo = rounded(192, 96)
 (root / 'client/src/assets').mkdir(parents=True, exist_ok=True)
 logo.save(root / 'client/src/assets/logo.png')
 print('icons written')
+
+# ---- splash screens: dark background with the logo in the middle ----
+BG = (31, 30, 29)
+for splash in res.glob('drawable*/splash.png'):
+    w, h = Image.open(splash).size
+    d = int(min(w, h) * 0.34)
+    canvas = Image.new('RGB', (w, h), BG)
+    canvas.paste(rounded(d, d // 2), ((w - d) // 2, (h - d) // 2), rounded(d, d // 2))
+    canvas.save(splash)
+# Android 12+ splash icon (drawn inside a circle, so keep padding around the logo)
+icon = Image.new('RGBA', (576, 576), (0, 0, 0, 0))
+icon.paste(rounded(384, 192), (96, 96), rounded(384, 192))
+icon.save(res / 'drawable/splash_icon.png')
+print('splash written')

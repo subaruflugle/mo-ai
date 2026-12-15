@@ -1,4 +1,5 @@
-import type { Conversation } from './types'
+import type { Conversation, Project, ThemePref } from './types'
+import type { Lang } from './i18n'
 
 const K_CONVS = 'mc_convs_v2'
 const K_CURRENT = 'mc_current_v2'
@@ -64,3 +65,16 @@ export const loadSelected = () => read<string[]>(K_SELECTED, [])
 export const saveSelected = (ids: string[]) => { write(K_SELECTED, ids) }
 export const loadBlocked = () => read<Record<string, number>>(K_BLOCKED, {})
 export const saveBlocked = (b: Record<string, number>) => { write(K_BLOCKED, b) }
+
+const K_PROJECTS = 'mc_projects_v1'
+const K_THEME = 'mc_theme_v2'
+const K_LANG = 'mc_lang_v1'
+export const loadProjects = () => read<Project[]>(K_PROJECTS, [])
+export const saveProjects = (p: Project[]) => { write(K_PROJECTS, p) }
+export function loadTheme(): ThemePref {
+  const v = read<string>(K_THEME, 'dark')
+  return v === 'light' || v === 'system' ? v : 'dark'
+}
+export const saveTheme = (t: ThemePref) => { write(K_THEME, t) }
+export const loadLang = (): Lang => (read<string>(K_LANG, 'ar') === 'en' ? 'en' : 'ar')
+export const saveLang = (l: Lang) => { write(K_LANG, l) }

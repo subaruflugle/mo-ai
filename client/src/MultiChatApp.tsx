@@ -5,12 +5,15 @@ import remarkGfm from 'remark-gfm'
 import { APP_NAME } from './lib/app-config'
 import { CURRENT_BUILD } from './lib/updater'
 import logo from './assets/logo.png'
-import type { Answer, Conversation, Draft, ModelInfo, Msg, Turn } from './chat/types'
+import type { Answer, Conversation, Draft, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
 import { clockTime, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
+import { MAX_MESSAGE_CHARS, STRINGS } from './chat/i18n'
+import type { Lang } from './chat/i18n'
 import {
-  getUid, loadBlocked, loadConversations, loadCurrent, loadSelected,
-  randomId, saveBlocked, saveConversations, saveCurrent, saveSelected,
+  getUid, loadBlocked, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
+  randomId, saveBlocked, saveConversations, saveCurrent, saveLang, saveProjects, saveSelected, saveTheme,
 } from './chat/store'
+import { ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
 import './multichat.css'
 
 // Anonymous chat: no account, no keys. One model answers directly; several selected models
@@ -21,17 +24,6 @@ const API_URL = ((import.meta.env.VITE_CHAT_API_URL as string | undefined) ?? ''
 // Wrapper so event handlers read the clock outside of render.
 const nowMs = () => Date.now()
 
-const SUGGESTIONS = [
-  { icon: '📝', title: 'كتابة وتلخيص', prompt: 'لخّص لي النص التالي في نقاط واضحة:\n' },
-  { icon: '💻', title: 'برمجة وأكواد', prompt: 'ساعدني في كتابة كود لـ ' },
-  { icon: '💡', title: 'أفكار وإبداع', prompt: 'أعطني 5 أفكار إبداعية عن ' },
-  { icon: '🔍', title: 'بحث واستفسار', prompt: 'اشرح لي بشكل مبسّط: ' },
-]
-const THEME_KEY = 'mc_theme_v1'
-function loadTheme(): 'dark' | 'light' {
-  try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark' } catch { return 'dark' }
-}
-
 const mdComponents = {
   table: (props: React.ComponentProps<'table'>) => <div className="mc-table"><table {...props} /></div>,
 }
@@ -40,37 +32,55 @@ type CallResult =
   | { ok: true; text: string; ms: number }
   | { ok: false; error: string; code?: string; retryAt?: number }
 
+type View = { kind: 'chat' } | { kind: 'projects' } | { kind: 'project'; id: string }
+type Dialog =
+  | { t: 'rename'; id: string } | { t: 'delete'; id: string } | { t: 'pick'; id: string }
+  | { t: 'newProject'; assign?: string } | { t: 'renameProject'; id: string } | { t: 'deleteProject'; id: string }
+  | { t: 'settings' }
+  | null
+
+const systemDark = () => (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) ?? true
+
 export default function MultiChatApp() {
   const [models, setModels] = useState<ModelInfo[]>([])
   const [dailyLimit, setDailyLimit] = useState(100)
-  const [modelsError, setModelsError] = useState('')
+  const [modelsError, setModelsError] = useState(false)
   const [selected, setSelected] = useState<string[]>(() => loadSelected())
   const [convs, setConvs] = useState<Conversation[]>(() => loadConversations())
+  const [projects, setProjects] = useState<Project[]>(() => loadProjects())
   const [currentId, setCurrentId] = useState<string | null>(() => loadCurrent())
   const [blocked, setBlocked] = useState<Record<string, number>>(() => loadBlocked())
   const [used, setUsed] = useState<Record<string, number>>({})
   const [prompt, setPrompt] = useState('')
   const [drawer, setDrawer] = useState(false)
   const [sheet, setSheet] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
+  const [view, setView] = useState<View>({ kind: 'chat' })
+  const [pendingProject, setPendingProject] = useState<string | null>(null)
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
+  const [dialog, setDialog] = useState<Dialog>(null)
   const [search, setSearch] = useState('')
   const [now, setNow] = useState(() => nowMs())
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme())
-  const [about, setAbout] = useState(false)
+  const [lang, setLang] = useState<Lang>(() => loadLang())
+  const [themePref, setThemePref] = useState<ThemePref>(() => loadTheme())
+  const [sysDark, setSysDark] = useState(() => systemDark())
   const [notice, setNotice] = useState('')
-  const taRef = useRef<HTMLTextAreaElement>(null)
   const uid = useMemo(() => getUid(), [])
+  const t = STRINGS[lang]
+  const dir = lang === 'ar' ? 'rtl' : 'ltr'
+  const theme = themePref === 'system' ? (sysDark ? 'dark' : 'light') : themePref
   const aborters = useRef<Set<AbortController>>(new Set())
   const convsRef = useRef(convs)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const taRef = useRef<HTMLTextAreaElement>(null)
 
   const current = convs.find(c => c.id === currentId) ?? null
   const turns = useMemo(() => current?.turns ?? [], [current])
   const blockedUntil = useCallback((id: string) => Math.max(blocked[id] ?? 0, blocked['*'] ?? 0), [blocked])
   const usable = useCallback((id: string) => blockedUntil(id) <= now && (used[id] ?? 0) < dailyLimit, [blockedUntil, now, used, dailyLimit])
   const activeSelected = useMemo(() => selected.filter(usable), [selected, usable])
-  const busy = turns.some(t => t.answer.status === 'loading')
+  const busy = turns.some(x => x.answer.status === 'loading')
   const labelOf = useCallback((id: string) => models.find(m => m.id === id)?.label ?? id.split('/').pop() ?? id, [models])
+  const projectOf = (id?: string) => projects.find(p => p.id === id)
 
   const loadUsage = useCallback(async () => {
     try {
@@ -89,13 +99,13 @@ export default function MultiChatApp() {
       const data = await res.json() as { models: ModelInfo[]; dailyLimit?: number }
       setModels(data.models)
       if (data.dailyLimit) setDailyLimit(data.dailyLimit)
-      setModelsError('')
+      setModelsError(false)
       setSelected(prev => {
         const valid = prev.filter(id => data.models.some(m => m.id === id))
         return valid.length ? valid : data.models.slice(0, 1).map(m => m.id)
       })
     } catch {
-      setModelsError('تعذّر تحميل قائمة النماذج. تحقّق من الاتصال بالإنترنت.')
+      setModelsError(true)
     }
   }, [])
 
@@ -104,21 +114,35 @@ export default function MultiChatApp() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void loadModels(); void loadUsage() }, [loadModels, loadUsage])
   useEffect(() => { saveConversations(convs) }, [convs])
+  useEffect(() => { saveProjects(projects) }, [projects])
   useEffect(() => { saveCurrent(currentId) }, [currentId])
   useEffect(() => { saveSelected(selected) }, [selected])
   useEffect(() => { saveBlocked(blocked) }, [blocked])
-  useEffect(() => { try { localStorage.setItem(THEME_KEY, theme) } catch { /* storage unavailable */ } }, [theme])
+  useEffect(() => { saveTheme(themePref) }, [themePref])
+  useEffect(() => { saveLang(lang) }, [lang])
+  useEffect(() => {
+    const timer = setInterval(() => setNow(nowMs()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (!mq) return
+    const onChange = () => setSysDark(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  useEffect(() => {
+    document.documentElement.dir = dir
+    document.documentElement.lang = lang
+    document.body.style.background = theme === 'dark' ? '#1f1e1d' : '#faf9f5'
+  }, [dir, lang, theme])
+  useEffect(() => { bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' }) }, [turns])
   useEffect(() => {
     const el = taRef.current
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`
   }, [prompt])
-  useEffect(() => {
-    const timer = setInterval(() => setNow(nowMs()), 30_000)
-    return () => clearInterval(timer)
-  }, [])
-  useEffect(() => { bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' }) }, [turns])
   useEffect(() => {
     const live = aborters.current
     return () => { live.forEach(a => a.abort()) }
@@ -127,14 +151,14 @@ export default function MultiChatApp() {
   function patchConv(convId: string, fn: (c: Conversation) => Conversation) {
     setConvs(prev => prev.map(c => c.id === convId ? fn(c) : c))
   }
-  function patchTurn(convId: string, turnId: string, fn: (t: Turn) => Turn) {
-    patchConv(convId, c => ({ ...c, turns: c.turns.map(t => t.id === turnId ? fn(t) : t) }))
+  function patchTurn(convId: string, turnId: string, fn: (x: Turn) => Turn) {
+    patchConv(convId, c => ({ ...c, turns: c.turns.map(x => x.id === turnId ? fn(x) : x) }))
   }
   function setAnswer(convId: string, turnId: string, answer: Answer) {
-    patchTurn(convId, turnId, t => ({ ...t, answer }))
+    patchTurn(convId, turnId, x => ({ ...x, answer }))
   }
   function setDraft(convId: string, turnId: string, modelId: string, draft: Draft) {
-    patchTurn(convId, turnId, t => ({ ...t, drafts: { ...t.drafts, [modelId]: draft } }))
+    patchTurn(convId, turnId, x => ({ ...x, drafts: { ...x.drafts, [modelId]: draft } }))
   }
 
   async function callModel(modelId: string, messages: Msg[]): Promise<CallResult> {
@@ -167,13 +191,12 @@ export default function MultiChatApp() {
           setBlocked(prev => ({ ...prev, [key]: retryAt! }))
           setNow(nowMs())
         }
-        return { ok: false, error: data.error || 'تعذّر الحصول على رد.', code, retryAt }
+        return { ok: false, error: data.error || '—', code, retryAt }
       }
       return { ok: true, text: data.answer, ms: data.ms ?? 0 }
     } catch (error) {
-      if (controller.signal.aborted) return { ok: false, error: 'أُلغي الطلب.', code: 'aborted' }
-      const offline = error instanceof TypeError
-      return { ok: false, error: offline ? 'تعذّر الاتصال. تحقّق من الإنترنت.' : (error instanceof Error ? error.message : 'حدث خطأ.') }
+      if (controller.signal.aborted) return { ok: false, error: '—', code: 'aborted' }
+      return { ok: false, error: error instanceof TypeError ? 'No connection' : (error instanceof Error ? error.message : 'Error') }
     } finally {
       aborters.current.delete(controller)
     }
@@ -205,7 +228,7 @@ export default function MultiChatApp() {
     const good = results.filter((x): x is { id: string; r: Extract<CallResult, { ok: true }> } => x.r.ok)
     if (good.length === 0) {
       const first = results.find(x => !x.r.ok)?.r as Extract<CallResult, { ok: false }> | undefined
-      setAnswer(convId, turn.id, { status: 'error', error: first?.error ?? 'تعذّر الحصول على رد من أي نموذج.', retryAt: first?.retryAt })
+      setAnswer(convId, turn.id, { status: 'error', error: first?.error ?? '—', retryAt: first?.retryAt })
       return
     }
     if (good.length === 1) {
@@ -231,7 +254,7 @@ export default function MultiChatApp() {
 
   function startTurn(convId: string, text: string, targets: string[], existing?: Turn) {
     const conv = convsRef.current.find(c => c.id === convId)
-    const before = existing ? (conv?.turns ?? []).slice(0, (conv?.turns ?? []).findIndex(t => t.id === existing.id)) : (conv?.turns ?? [])
+    const before = existing ? (conv?.turns ?? []).slice(0, (conv?.turns ?? []).findIndex(x => x.id === existing.id)) : (conv?.turns ?? [])
     const history = historyMessages(before)
     const turn: Turn = existing
       ? { ...existing, models: targets, drafts: {}, answer: { status: 'loading', phase: 'drafting' } }
@@ -239,24 +262,28 @@ export default function MultiChatApp() {
     patchConv(convId, c => ({
       ...c,
       updatedAt: nowMs(),
-      turns: existing ? c.turns.map(t => t.id === turn.id ? turn : t) : [...c.turns, turn],
+      turns: existing ? c.turns.map(x => x.id === turn.id ? turn : x) : [...c.turns, turn],
     }))
     void runTurn(convId, turn, history)
   }
 
   function send(event?: FormEvent) {
     event?.preventDefault()
-    const text = prompt.trim()
+    const text = prompt.trim().slice(0, MAX_MESSAGE_CHARS)
     const targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
     if (!text || targets.length === 0 || busy) return
     let convId = currentId
     if (!convId || !convsRef.current.some(c => c.id === convId)) {
       convId = randomId()
-      const fresh: Conversation = { id: convId, title: titleFrom(text), pinned: false, updatedAt: nowMs(), turns: [] }
+      const fresh: Conversation = {
+        id: convId, title: titleFrom(text), pinned: false, updatedAt: nowMs(), turns: [],
+        ...(pendingProject ? { projectId: pendingProject } : {}),
+      }
       convsRef.current = [fresh, ...convsRef.current]
       setConvs(convsRef.current)
       setCurrentId(convId)
     }
+    setPendingProject(null)
     setPrompt('')
     startTurn(convId, text, targets)
   }
@@ -269,203 +296,328 @@ export default function MultiChatApp() {
     startTurn(current.id, turn.prompt, use, turn)
   }
 
-  function newChat() {
+  function stopAll() {
     aborters.current.forEach(a => a.abort())
     aborters.current.clear()
+  }
+  function newChat(projectId: string | null = null) {
+    stopAll()
     setCurrentId(null)
+    setPendingProject(projectId)
+    setView({ kind: 'chat' })
     setDrawer(false)
   }
   function openConv(id: string) {
-    aborters.current.forEach(a => a.abort())
-    aborters.current.clear()
+    stopAll()
     setCurrentId(id)
+    setView({ kind: 'chat' })
     setDrawer(false)
-  }
-  function togglePin(id: string) {
-    patchConv(id, c => ({ ...c, pinned: !c.pinned }))
   }
   function removeConv(id: string) {
     setConvs(prev => prev.filter(c => c.id !== id))
     if (id === currentId) setCurrentId(null)
-    setConfirmDelete(null)
+    setDialog(null)
   }
-  async function copyText(text: string, message = 'تم النسخ') {
-    try { await navigator.clipboard.writeText(text); setNotice(message) } catch { setNotice('تعذّر النسخ') }
+  function createProject(name: string, assign?: string) {
+    const p: Project = { id: randomId(), name, createdAt: nowMs() }
+    setProjects(prev => [p, ...prev])
+    if (assign) patchConv(assign, c => ({ ...c, projectId: p.id }))
+    setDialog(null)
+  }
+  function removeProject(id: string) {
+    setProjects(prev => prev.filter(p => p.id !== id))
+    setConvs(prev => prev.map(c => c.projectId === id ? { ...c, projectId: undefined } : c))
+    if (pendingProject === id) setPendingProject(null)
+    setView({ kind: 'projects' })
+    setDialog(null)
+  }
+  function toggleModel(id: string) {
+    setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  }
+  function flash(message: string) {
+    setNotice(message)
     setTimeout(() => setNotice(''), 1800)
+  }
+  async function copyText(text: string, message = t.copied) {
+    try { await navigator.clipboard.writeText(text); flash(message) } catch { flash(t.copyFailed) }
   }
   async function shareText(text: string) {
     if (typeof navigator.share === 'function') {
       try { await navigator.share({ text }); return } catch { /* cancelled: fall back to copy */ }
     }
-    await copyText(text, 'تم النسخ للمشاركة')
-  }
-  function toggleModel(id: string) {
-    setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+    await copyText(text, t.copiedShare)
   }
 
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.includes(id))
   const chipLabel = activeSelected.length === 0
-    ? 'اختر نموذجًا'
+    ? t.pickModel
     : activeSelected.length === 1
       ? labelOf(activeSelected[0])
       : allSelected && activeSelected.length === models.length
-        ? `كل النماذج (${activeSelected.length})`
+        ? t.allModelsN(activeSelected.length)
         : `${labelOf(activeSelected[0])} +${activeSelected.length - 1}`
 
-  const groups = sortConversations(convs.filter(c => !search.trim() || c.title.includes(search.trim())))
+  const needle = search.trim().toLowerCase()
+  const groups = sortConversations(convs.filter(c => !needle || c.title.toLowerCase().includes(needle)))
+  const menuConv = menu ? convs.find(c => c.id === menu.id) : undefined
+  const projectView = view.kind === 'project' ? projectOf(view.id) : undefined
+  const home = view.kind === 'chat' && !current
+  const showTabs = home || view.kind !== 'chat'
+  const title = view.kind === 'projects' ? t.projects : view.kind === 'project' ? (projectView?.name ?? t.projects) : (current?.title ?? '')
 
   if (!API_URL) {
-    return <main className="mc-page" dir="rtl"><div className="mc-notice">عنوان خدمة الدردشة غير مضبوط في هذه النسخة (VITE_CHAT_API_URL).</div></main>
+    return <main className="mc-page" dir={dir} data-theme={theme}><div className="mc-notice">{t.apiMissing}</div></main>
   }
 
-  const renderConv = (c: Conversation) => (
-    <li key={c.id} className={`mc-conv${c.id === currentId ? ' active' : ''}`}>
-      {confirmDelete === c.id ? (
-        <div className="mc-confirm">
-          <span>حذف هذه الدردشة؟</span>
-          <button type="button" className="mc-danger" onClick={() => removeConv(c.id)}>حذف</button>
-          <button type="button" className="mc-link" onClick={() => setConfirmDelete(null)}>إلغاء</button>
-        </div>
-      ) : (
-        <>
-          <button type="button" className="mc-conv-title" onClick={() => openConv(c.id)}>{c.title}</button>
-          <button type="button" className="mc-icon" aria-label={c.pinned ? 'إلغاء التثبيت' : 'تثبيت'} onClick={() => togglePin(c.id)}>{c.pinned ? '📌' : '📍'}</button>
-          <button type="button" className="mc-icon" aria-label="حذف" onClick={() => setConfirmDelete(c.id)}>🗑</button>
-        </>
-      )}
-    </li>
+  const row = (c: Conversation) => (
+    <ConvRow key={c.id} conv={c} active={c.id === currentId && view.kind === 'chat'} t={t}
+      onOpen={() => openConv(c.id)} onMenu={(x, y) => setMenu({ id: c.id, x, y })} />
   )
 
   return (
-    <main className="mc-page" dir="rtl" data-theme={theme}>
+    <main className="mc-page" dir={dir} lang={lang} data-theme={theme}>
       <header className="mc-top">
-        <button type="button" className="mc-icon" aria-label="القائمة" onClick={() => setDrawer(true)}>☰</button>
-        <button type="button" className="mc-icon" aria-label="عن التطبيق" onClick={() => setAbout(true)}>ⓘ</button>
-        <h1>{current?.title ?? ''}</h1>
-        <span className="mc-brand"><b>{APP_NAME}</b><img src={logo} alt="" /></span>
+        <button type="button" className="mc-round" aria-label={t.menu} onClick={() => setDrawer(true)}>☰</button>
+        <h1>{title}</h1>
+        <button type="button" className="mc-round" aria-label={t.newChat} onClick={() => newChat()}>✎</button>
       </header>
 
       {drawer && <div className="mc-backdrop" onClick={() => setDrawer(false)} />}
-      <aside className={`mc-drawer${drawer ? ' open' : ''}`} aria-label="الدردشات" aria-hidden={!drawer}>
+      <aside className={`mc-drawer${drawer ? ' open' : ''}`} aria-label={t.chats} aria-hidden={!drawer}>
         <div className="mc-drawer-head">
-          <strong>{APP_NAME}</strong>
-          <button type="button" className="mc-icon" aria-label="إغلاق" onClick={() => setDrawer(false)}>✕</button>
+          <span className="mc-wordmark">{APP_NAME}</span>
+          <button type="button" className="mc-icon" aria-label={t.close} onClick={() => setDrawer(false)}>✕</button>
         </div>
-        <button type="button" className="mc-new" onClick={newChat}><span>＋</span> دردشة جديدة</button>
-        <input className="mc-search" placeholder="بحث في الدردشات" value={search} onChange={e => setSearch(e.target.value)} />
+        <nav className="mc-nav">
+          <button type="button" onClick={() => newChat()}><span>💬</span>{t.chats}</button>
+          <button type="button" onClick={() => { setView({ kind: 'projects' }); setDrawer(false) }}><span>🗂</span>{t.projects}</button>
+        </nav>
         <div className="mc-list">
-          {groups.pinned.length > 0 && <><h3>المثبّتة</h3><ul>{groups.pinned.map(renderConv)}</ul></>}
-          {groups.recent.length > 0 && <><h3>الأحدث</h3><ul>{groups.recent.map(renderConv)}</ul></>}
-          {convs.length === 0 && <p className="mc-muted">لا توجد دردشات بعد.</p>}
+          {groups.pinned.length > 0 && <><h3>{t.pinned}</h3><ul>{groups.pinned.map(row)}</ul></>}
+          {groups.recent.length > 0 && <><h3>{t.recents}</h3><ul>{groups.recent.map(row)}</ul></>}
+          {convs.length === 0 && <p className="mc-muted">{t.noChats}</p>}
         </div>
         <div className="mc-drawer-foot">
-          <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
-            <span>{theme === 'dark' ? '🌙' : '☀️'}</span> المظهر {theme === 'dark' ? 'الداكن' : 'الفاتح'}
-          </button>
-          <button type="button" onClick={() => { setDrawer(false); setAbout(true) }}><span>ⓘ</span> عن التطبيق</button>
+          <button type="button" className="mc-round" aria-label={t.settings} onClick={() => { setDrawer(false); setDialog({ t: 'settings' }) }}>⚙</button>
+          <input className="mc-search" placeholder={t.search} value={search} onChange={e => setSearch(e.target.value)} />
+          <button type="button" className="mc-round solid" aria-label={t.newChat} onClick={() => newChat()}>✎</button>
         </div>
       </aside>
 
-      <section className="mc-thread" aria-live="polite">
-        {turns.length === 0 && (
-          <div className="mc-empty">
-            <h2>كيف أساعدك اليوم؟</h2>
-            <p>اختر نموذجًا أو أكثر من الشريحة بالأسفل للبدء. عند اختيار أكثر من نموذج يفكّرون معًا ويخرجون بأفضل رد واحد.</p>
-            <div className="mc-suggest">
-              {SUGGESTIONS.map(x => (
-                <button key={x.title} type="button" onClick={() => { setPrompt(x.prompt); taRef.current?.focus() }}>{x.title} <span>{x.icon}</span></button>
-              ))}
-            </div>
-            {modelsError && <div className="mc-notice">{modelsError} <button type="button" className="mc-link" onClick={() => { setModelsError(''); void loadModels() }}>إعادة المحاولة</button></div>}
-          </div>
-        )}
-        {turns.map(turn => {
-          const a = turn.answer
-          const drafts = Object.entries(turn.drafts)
-          return (
-            <article key={turn.id} className="mc-turn">
-              <div className="mc-user">{turn.prompt}</div>
-              <div className="mc-assistant">
-                {(a.by?.length ?? 0) > 0 && a.status === 'done' && (
-                  <div className="mc-by">⚙ تم التوليد بواسطة: {a.by!.map(labelOf).join(' + ')}</div>
-                )}
-                {a.status === 'loading' && (
-                  <div className="mc-loading" role="status">
-                    <i /><i /><i />
-                    {turn.models.length > 1 && (
-                      <span>{a.phase === 'merging'
-                        ? 'يجمع أفضل رد…'
-                        : `النماذج تفكّر معًا… ${drafts.filter(([, d]) => d.status !== 'loading').length}/${turn.models.length}`}</span>
-                    )}
-                  </div>
-                )}
-                {a.status === 'error' && (
-                  <div className="mc-error">
-                    <p>{a.error}</p>
-                    {a.retryAt != null && a.retryAt > now && <p className="mc-retry">سيعمل مجددًا بعد {formatWait(a.retryAt - now)} (الساعة {clockTime(a.retryAt)})</p>}
-                    <button type="button" className="mc-link" onClick={() => retry(turn)}>إعادة المحاولة</button>
-                  </div>
-                )}
-                {a.status === 'done' && (
-                  <>
-                    <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>
-                    <div className="mc-actions">
-                      <button type="button" onClick={() => void copyText(a.text ?? '')}>⧉ نسخ</button>
-                      <button type="button" onClick={() => retry(turn)} disabled={busy}>↻ إعادة توليد</button>
-                      <button type="button" onClick={() => void shareText(a.text ?? '')}>⤴ مشاركة</button>
-                    </div>
-                  </>
-                )}
-                {drafts.length > 1 && a.status !== 'loading' && (
-                  <details className="mc-drafts">
-                    <summary>عرض ردود النماذج</summary>
-                    {drafts.map(([id, d]) => (
-                      <div key={id} className={`mc-draft ${d.status}`}>
-                        <strong>{labelOf(id)}</strong>
-                        {d.status === 'done'
-                          ? <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{d.text ?? ''}</ReactMarkdown></div>
-                          : <p className="mc-muted">{d.error}{d.retryAt != null && d.retryAt > now ? ` — يعود الساعة ${clockTime(d.retryAt)}` : ''}</p>}
-                      </div>
-                    ))}
-                  </details>
-                )}
+      {view.kind === 'chat' && (
+        <section className="mc-thread" aria-live="polite">
+          {turns.length === 0 && (
+            <div className="mc-empty">
+              <img src={logo} alt="" className="mc-empty-logo" />
+              <h2>{t.appGreeting}</h2>
+              <span className="mc-pill">{t.dailyPill(dailyLimit)}</span>
+              {pendingProject && <span className="mc-pill accent">{t.inProject(projectOf(pendingProject)?.name ?? '')}</span>}
+              <p>{t.homeHint}</p>
+              <div className="mc-suggest">
+                {t.suggestions.map(x => (
+                  <button key={x.title} type="button" onClick={() => { setPrompt(x.prompt); taRef.current?.focus() }}>{x.title}</button>
+                ))}
               </div>
-            </article>
-          )
-        })}
-        <div ref={bottomRef} />
-      </section>
+              {modelsError && <div className="mc-notice">{t.modelsLoadFailed} <button type="button" className="mc-link" onClick={() => { setModelsError(false); void loadModels() }}>{t.retry}</button></div>}
+            </div>
+          )}
+          {turns.map(turn => {
+            const a = turn.answer
+            const drafts = Object.entries(turn.drafts)
+            return (
+              <article key={turn.id} className="mc-turn">
+                <div className="mc-user">{turn.prompt}</div>
+                <div className="mc-assistant">
+                  {(a.by?.length ?? 0) > 0 && a.status === 'done' && (
+                    <div className="mc-by">⚙ {t.generatedBy}: {a.by!.map(labelOf).join(' + ')}</div>
+                  )}
+                  {a.status === 'loading' && (
+                    <div className="mc-loading" role="status">
+                      <i /><i /><i />
+                      {turn.models.length > 1 && (
+                        <span>{a.phase === 'merging'
+                          ? t.merging
+                          : t.thinkingTogether(drafts.filter(([, d]) => d.status !== 'loading').length, turn.models.length)}</span>
+                      )}
+                    </div>
+                  )}
+                  {a.status === 'error' && (
+                    <div className="mc-error">
+                      <p>{a.error}</p>
+                      {a.retryAt != null && a.retryAt > now && <p className="mc-retry">{t.returnsIn(formatWait(a.retryAt - now, lang), clockTime(a.retryAt, lang))}</p>}
+                      <button type="button" className="mc-link" onClick={() => retry(turn)}>{t.retry}</button>
+                    </div>
+                  )}
+                  {a.status === 'done' && (
+                    <>
+                      <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>
+                      <div className="mc-actions">
+                        <button type="button" onClick={() => void copyText(a.text ?? '')}>⧉ {t.copy}</button>
+                        <button type="button" onClick={() => retry(turn)} disabled={busy}>↻ {t.regenerate}</button>
+                        <button type="button" onClick={() => void shareText(a.text ?? '')}>⤴ {t.share}</button>
+                      </div>
+                    </>
+                  )}
+                  {drafts.length > 1 && a.status !== 'loading' && (
+                    <details className="mc-drafts">
+                      <summary>{t.showDrafts}</summary>
+                      {drafts.map(([id, d]) => (
+                        <div key={id} className={`mc-draft ${d.status}`}>
+                          <strong>{labelOf(id)}</strong>
+                          {d.status === 'done'
+                            ? <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{d.text ?? ''}</ReactMarkdown></div>
+                            : <p className="mc-muted">{d.error}{d.retryAt != null && d.retryAt > now ? t.returnsAt(clockTime(d.retryAt, lang)) : ''}</p>}
+                        </div>
+                      ))}
+                    </details>
+                  )}
+                </div>
+              </article>
+            )
+          })}
+          <div ref={bottomRef} />
+        </section>
+      )}
+
+      {view.kind === 'projects' && (
+        <section className="mc-thread mc-page-body">
+          <button type="button" className="mc-btn primary wide" onClick={() => setDialog({ t: 'newProject' })}>＋ {t.newProject}</button>
+          {projects.length === 0 && <p className="mc-muted center">{t.projectsEmpty}</p>}
+          <ul className="mc-cards">
+            {projects.map(p => (
+              <li key={p.id}>
+                <button type="button" className="mc-card" onClick={() => setView({ kind: 'project', id: p.id })}>
+                  <b>{p.name}</b>
+                  <small>{t.chatCount(convs.filter(c => c.projectId === p.id).length)}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {view.kind === 'project' && projectView && (
+        <section className="mc-thread mc-page-body">
+          <div className="mc-toolbar">
+            <button type="button" className="mc-btn" onClick={() => setView({ kind: 'projects' })}>← {t.back}</button>
+            <button type="button" className="mc-btn" onClick={() => setDialog({ t: 'renameProject', id: projectView.id })}>{t.rename}</button>
+            <button type="button" className="mc-btn danger-text" onClick={() => setDialog({ t: 'deleteProject', id: projectView.id })}>{t.delete}</button>
+          </div>
+          <button type="button" className="mc-btn primary wide" onClick={() => newChat(projectView.id)}>＋ {t.newChatInProject}</button>
+          {convs.filter(c => c.projectId === projectView.id).length === 0
+            ? <p className="mc-muted center">{t.noChatsInProject}</p>
+            : <ul className="mc-list-plain">{sortConversations(convs.filter(c => c.projectId === projectView.id)).pinned.concat(sortConversations(convs.filter(c => c.projectId === projectView.id)).recent).map(row)}</ul>}
+        </section>
+      )}
 
       {notice && <div className="mc-toast" role="status">{notice}</div>}
-      <form className="mc-composer" onSubmit={send}>
-        <textarea
-          ref={taRef}
-          value={prompt}
-          onChange={e => setPrompt(e.target.value)}
-          placeholder={activeSelected.length ? 'اكتب رسالتك…' : 'اختر نموذجًا واحدًا على الأقل'}
-          rows={1}
-          maxLength={6000}
-          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
-        />
-        <div className="mc-composer-row">
-          <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog">{chipLabel} ▾</button>
-          <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0 || busy} aria-label="إرسال">➤</button>
-        </div>
-      </form>
+
+      {view.kind === 'chat' && (
+        <form className="mc-composer" onSubmit={send}>
+          <textarea
+            ref={taRef}
+            value={prompt}
+            onChange={e => setPrompt(e.target.value.slice(0, MAX_MESSAGE_CHARS))}
+            placeholder={activeSelected.length ? t.placeholder : t.pickModelFirst}
+            rows={1}
+            maxLength={MAX_MESSAGE_CHARS}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
+          />
+          <div className="mc-composer-row">
+            <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog">{chipLabel} ▾</button>
+            {prompt.length > MAX_MESSAGE_CHARS - 1000 && <span className="mc-count">{t.charCount(prompt.length, MAX_MESSAGE_CHARS)}</span>}
+            <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0 || busy} aria-label={t.send}>↑</button>
+          </div>
+        </form>
+      )}
+
+      {showTabs && (
+        <nav className="mc-tabs">
+          <button type="button" className={view.kind === 'chat' ? 'on' : ''} onClick={() => newChat()}><span>💬</span>{t.chats}</button>
+          <button type="button" className={view.kind !== 'chat' ? 'on' : ''} onClick={() => setView({ kind: 'projects' })}><span>🗂</span>{t.projects}</button>
+        </nav>
+      )}
+
+      {menu && menuConv && (
+        <>
+          <div className="mc-backdrop clear" onClick={() => setMenu(null)} onContextMenu={e => { e.preventDefault(); setMenu(null) }} />
+          <ul className="mc-menu" role="menu" style={{
+            top: Math.min(menu.y, window.innerHeight - 230),
+            left: Math.min(Math.max(8, menu.x - 100), window.innerWidth - 228),
+          }}>
+            <li><button type="button" role="menuitem" onClick={() => { patchConv(menuConv.id, c => ({ ...c, pinned: !c.pinned })); setMenu(null) }}>{menuConv.pinned ? `⚲ ${t.unpin}` : `📌 ${t.pin}`}</button></li>
+            <li><button type="button" role="menuitem" onClick={() => { setDialog({ t: 'rename', id: menuConv.id }); setMenu(null) }}>✎ {t.rename}</button></li>
+            <li><button type="button" role="menuitem" onClick={() => { setDialog({ t: 'pick', id: menuConv.id }); setMenu(null) }}>🗂 {t.addToProject}</button></li>
+            <li className="sep"><button type="button" role="menuitem" className="danger-text" onClick={() => { setDialog({ t: 'delete', id: menuConv.id }); setMenu(null) }}>🗑 {t.delete}</button></li>
+          </ul>
+        </>
+      )}
+
+      {dialog?.t === 'rename' && (
+        <TextDialog title={t.renameChat} placeholder={t.chatName} initial={convs.find(c => c.id === dialog.id)?.title ?? ''} action={t.save} t={t}
+          onSubmit={v => { patchConv(dialog.id, c => ({ ...c, title: v })); setDialog(null) }} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.t === 'delete' && (
+        <ConfirmDialog title={t.deleteChatTitle} body={t.deleteChatBody} action={t.delete} t={t} onConfirm={() => removeConv(dialog.id)} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.t === 'newProject' && (
+        <TextDialog title={t.newProject} placeholder={t.projectName} initial="" action={t.create} t={t}
+          onSubmit={v => createProject(v, dialog.assign)} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.t === 'renameProject' && (
+        <TextDialog title={t.renameProject} placeholder={t.projectName} initial={projectOf(dialog.id)?.name ?? ''} action={t.save} t={t}
+          onSubmit={v => { setProjects(prev => prev.map(p => p.id === dialog.id ? { ...p, name: v } : p)); setDialog(null) }} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.t === 'deleteProject' && (
+        <ConfirmDialog title={t.deleteProject} body={t.deleteProjectBody} action={t.delete} t={t} onConfirm={() => removeProject(dialog.id)} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.t === 'pick' && (
+        <Modal title={t.chooseProject} onClose={() => setDialog(null)} label={t.close}>
+          <ul className="mc-pick">
+            <li><button type="button" className={!convs.find(c => c.id === dialog.id)?.projectId ? 'on' : ''}
+              onClick={() => { patchConv(dialog.id, c => ({ ...c, projectId: undefined })); setDialog(null) }}>{t.noProject}</button></li>
+            {projects.map(p => (
+              <li key={p.id}><button type="button" className={convs.find(c => c.id === dialog.id)?.projectId === p.id ? 'on' : ''}
+                onClick={() => { patchConv(dialog.id, c => ({ ...c, projectId: p.id })); setDialog(null) }}>🗂 {p.name}</button></li>
+            ))}
+            <li><button type="button" onClick={() => setDialog({ t: 'newProject', assign: dialog.id })}>＋ {t.newProject}</button></li>
+          </ul>
+        </Modal>
+      )}
+      {dialog?.t === 'settings' && (
+        <Modal title={t.settings} onClose={() => setDialog(null)} label={t.close}>
+          <h3 className="mc-set-title">{t.theme}</h3>
+          <div className="mc-seg" role="group" aria-label={t.theme}>
+            {(['dark', 'light', 'system'] as const).map(p => (
+              <button key={p} type="button" className={themePref === p ? 'on' : ''} aria-pressed={themePref === p} onClick={() => setThemePref(p)}>
+                {p === 'dark' ? t.themeDark : p === 'light' ? t.themeLight : t.themeSystem}
+              </button>
+            ))}
+          </div>
+          <h3 className="mc-set-title">{t.language}</h3>
+          <div className="mc-seg" role="group" aria-label={t.language}>
+            <button type="button" className={lang === 'ar' ? 'on' : ''} aria-pressed={lang === 'ar'} onClick={() => setLang('ar')}>العربية</button>
+            <button type="button" className={lang === 'en' ? 'on' : ''} aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
+          </div>
+          <h3 className="mc-set-title">{t.about}</h3>
+          <div className="mc-about-row"><img src={logo} alt="" /><div><b>{APP_NAME}</b><div className="mc-muted">{t.version(CURRENT_BUILD)}</div></div></div>
+          <p className="mc-muted">{t.aboutText(models.length, dailyLimit)}</p>
+        </Modal>
+      )}
 
       {sheet && (
         <>
           <div className="mc-backdrop" onClick={() => setSheet(false)} />
-          <div className="mc-sheet" role="dialog" aria-label="النماذج">
+          <div className="mc-sheet" role="dialog" aria-label={t.models}>
             <div className="mc-grab" />
-            <h2>النماذج</h2>
-            <p className="mc-muted">{activeSelected.length > 1 ? 'النماذج المختارة تفكّر معًا ويُعرض أفضل رد.' : 'اختر نموذجًا أو أكثر.'}</p>
+            <h2>{t.models}</h2>
+            <p className="mc-muted">{activeSelected.length > 1 ? t.modelsTogether : t.modelsPickSome}</p>
             <ul>
               <li>
                 <button type="button" className="mc-row" disabled={selectableIds.length === 0}
                   onClick={() => setSelected(allSelected ? selectableIds.slice(0, 1) : selectableIds)}>
-                  <span><b>كل النماذج</b><small>يفكّرون معًا لأفضل رد</small></span>
+                  <span><b>{t.allModels}</b><small>{t.thinkTogether}</small></span>
                   <span className={`mc-box${allSelected ? ' on' : ''}`}>{allSelected ? '✓' : ''}</span>
                 </button>
               </li>
@@ -474,33 +626,21 @@ export default function MultiChatApp() {
                 const left = Math.max(0, dailyLimit - (used[m.id] ?? 0))
                 const out = until > now || left === 0
                 const returnAt = until > now ? until : nextUtcMidnight(now)
+                const on = selected.includes(m.id) && !out
                 return (
                   <li key={m.id}>
                     <button type="button" className={`mc-row${out ? ' paused' : ''}`} disabled={out} aria-pressed={selected.includes(m.id)} onClick={() => toggleModel(m.id)}>
                       <span>
                         <b>{m.label}</b>
-                        <small>{out ? `متوقف — يعود بعد ${formatWait(returnAt - now)} (${clockTime(returnAt)})` : `${m.desc ?? m.maker} · متبقي ${left}/${dailyLimit} اليوم`}</small>
+                        <small>{out ? t.pausedUntil(formatWait(returnAt - now, lang), clockTime(returnAt, lang)) : `${lang === 'ar' ? (m.desc ?? m.maker) : m.maker} · ${t.left(left, dailyLimit)}`}</small>
                       </span>
-                      <span className={`mc-box${selected.includes(m.id) && !out ? ' on' : ''}`}>{selected.includes(m.id) && !out ? '✓' : ''}</span>
+                      <span className={`mc-box${on ? ' on' : ''}`}>{on ? '✓' : ''}</span>
                     </button>
                   </li>
                 )
               })}
             </ul>
-            <button type="button" className="mc-done" onClick={() => setSheet(false)}>تم (تأكيد الاختيار)</button>
-          </div>
-        </>
-      )}
-      {about && (
-        <>
-          <div className="mc-backdrop" onClick={() => setAbout(false)} />
-          <div className="mc-sheet mc-about" role="dialog" aria-label="عن التطبيق">
-            <div className="mc-grab" />
-            <img src={logo} alt="" />
-            <h2>{APP_NAME}</h2>
-            <p className="mc-muted">{CURRENT_BUILD > 0 ? `الإصدار ${CURRENT_BUILD}` : 'نسخة تطوير'} · {models.length} نماذج · {dailyLimit} رسالة يوميًا لكل نموذج</p>
-            <p className="mc-muted">دردشة بدون تسجيل. عند اختيار أكثر من نموذج يفكّرون معًا ويُعرض أفضل رد واحد. العدّاد اليومي يتصفّر الساعة 2:00 صباحًا بتوقيت القاهرة.</p>
-            <button type="button" className="mc-done" onClick={() => setAbout(false)}>تم</button>
+            <button type="button" className="mc-done" onClick={() => setSheet(false)}>{t.confirmSelection}</button>
           </div>
         </>
       )}
