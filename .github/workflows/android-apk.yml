@@ -17,6 +17,7 @@ on:
       - 'app.config.json'
       - '.env.android'
       - 'scripts/set-app-name.mjs'
+      - 'assets/**'
       - '.github/workflows/android-apk.yml'
 
 permissions:
@@ -27,6 +28,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       APP_NAME: ${{ inputs.app_name || vars.APP_NAME }}
+      # The build number rises with every run; the app compares it with the latest release for the forced update.
+      VITE_APP_BUILD: ${{ github.run_number }}
+      APP_VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,33 +48,55 @@ jobs:
       - name: Accept Android SDK licences
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
+      - name: Set version name
+        run: |
+          MM=$(node -p "require('./app.config.json').version.split('.').slice(0,2).join('.')")
+          echo "APP_VERSION_NAME=$MM.${{ github.run_number }}" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: npm ci
 
       - name: Build web app and sync into Android project
         run: npm run android:sync
 
+      # Fixed signing key from repository secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS).
+      - name: Prepare signing key
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "::add-mask::$KS_PASS"
+            echo "KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KS_ALIAS:-mo-ai}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing secrets set: using a throwaway debug key, so in-app updates cannot install over an older build."
+          fi
+
       - name: Build APK
         working-directory: client/android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleRelease --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-apk
-          path: client/android/app/build/outputs/apk/debug/app-debug.apk
+          path: client/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
-      # A release link is the easiest way to download the APK straight onto a phone.
-      - name: Publish APK to a release
+      # A normal (latest) GitHub release: tag v<major>.<minor>.<build>, APK attached.
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           SLUG=$(node -p "require('./app.config.json').appSlug")
           NAME=$(node -p "process.env.APP_NAME || require('./app.config.json').appName")
-          cp client/android/app/build/outputs/apk/debug/app-debug.apk "$SLUG.apk"
+          cp client/android/app/build/outputs/apk/release/app-release.apk "$SLUG.apk"
           gh release delete apk-latest --cleanup-tag --yes || true
-          gh release create apk-latest "$SLUG.apk" \
-            --title "$NAME (Android APK)" \
-            --notes "Debug-signed APK built from commit $GITHUB_SHA. Open this page on your phone and download $SLUG.apk." \
-            --prerelease
+          gh release create "v$APP_VERSION_NAME" "$SLUG.apk" \
+            --title "$NAME $APP_VERSION_NAME" \
+            --notes "$(git log -1 --pretty=%B)" \
+            --latest

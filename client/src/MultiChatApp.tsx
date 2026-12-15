@@ -3,6 +3,8 @@ import type { FormEvent } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { APP_NAME } from './lib/app-config'
+import { CURRENT_BUILD } from './lib/updater'
+import logo from './assets/logo.png'
 import type { Answer, Conversation, Draft, ModelInfo, Msg, Turn } from './chat/types'
 import { clockTime, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
 import {
@@ -18,6 +20,21 @@ const API_URL = ((import.meta.env.VITE_CHAT_API_URL as string | undefined) ?? ''
 
 // Wrapper so event handlers read the clock outside of render.
 const nowMs = () => Date.now()
+
+const SUGGESTIONS = [
+  { icon: '📝', title: 'كتابة وتلخيص', prompt: 'لخّص لي النص التالي في نقاط واضحة:\n' },
+  { icon: '💻', title: 'برمجة وأكواد', prompt: 'ساعدني في كتابة كود لـ ' },
+  { icon: '💡', title: 'أفكار وإبداع', prompt: 'أعطني 5 أفكار إبداعية عن ' },
+  { icon: '🔍', title: 'بحث واستفسار', prompt: 'اشرح لي بشكل مبسّط: ' },
+]
+const THEME_KEY = 'mc_theme_v1'
+function loadTheme(): 'dark' | 'light' {
+  try { return localStorage.getItem(THEME_KEY) === 'light' ? 'light' : 'dark' } catch { return 'dark' }
+}
+
+const mdComponents = {
+  table: (props: React.ComponentProps<'table'>) => <div className="mc-table"><table {...props} /></div>,
+}
 
 type CallResult =
   | { ok: true; text: string; ms: number }
@@ -38,6 +55,10 @@ export default function MultiChatApp() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [now, setNow] = useState(() => nowMs())
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme())
+  const [about, setAbout] = useState(false)
+  const [notice, setNotice] = useState('')
+  const taRef = useRef<HTMLTextAreaElement>(null)
   const uid = useMemo(() => getUid(), [])
   const aborters = useRef<Set<AbortController>>(new Set())
   const convsRef = useRef(convs)
@@ -86,6 +107,13 @@ export default function MultiChatApp() {
   useEffect(() => { saveCurrent(currentId) }, [currentId])
   useEffect(() => { saveSelected(selected) }, [selected])
   useEffect(() => { saveBlocked(blocked) }, [blocked])
+  useEffect(() => { try { localStorage.setItem(THEME_KEY, theme) } catch { /* storage unavailable */ } }, [theme])
+  useEffect(() => {
+    const el = taRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`
+  }, [prompt])
   useEffect(() => {
     const timer = setInterval(() => setNow(nowMs()), 30_000)
     return () => clearInterval(timer)
@@ -261,6 +289,16 @@ export default function MultiChatApp() {
     if (id === currentId) setCurrentId(null)
     setConfirmDelete(null)
   }
+  async function copyText(text: string, message = 'تم النسخ') {
+    try { await navigator.clipboard.writeText(text); setNotice(message) } catch { setNotice('تعذّر النسخ') }
+    setTimeout(() => setNotice(''), 1800)
+  }
+  async function shareText(text: string) {
+    if (typeof navigator.share === 'function') {
+      try { await navigator.share({ text }); return } catch { /* cancelled: fall back to copy */ }
+    }
+    await copyText(text, 'تم النسخ للمشاركة')
+  }
   function toggleModel(id: string) {
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
   }
@@ -300,11 +338,12 @@ export default function MultiChatApp() {
   )
 
   return (
-    <main className="mc-page" dir="rtl">
+    <main className="mc-page" dir="rtl" data-theme={theme}>
       <header className="mc-top">
         <button type="button" className="mc-icon" aria-label="القائمة" onClick={() => setDrawer(true)}>☰</button>
-        <h1>{current?.title ?? APP_NAME}</h1>
-        <button type="button" className="mc-icon" aria-label="دردشة جديدة" onClick={newChat}>✎</button>
+        <button type="button" className="mc-icon" aria-label="عن التطبيق" onClick={() => setAbout(true)}>ⓘ</button>
+        <h1>{current?.title ?? ''}</h1>
+        <span className="mc-brand"><b>{APP_NAME}</b><img src={logo} alt="" /></span>
       </header>
 
       {drawer && <div className="mc-backdrop" onClick={() => setDrawer(false)} />}
@@ -313,12 +352,18 @@ export default function MultiChatApp() {
           <strong>{APP_NAME}</strong>
           <button type="button" className="mc-icon" aria-label="إغلاق" onClick={() => setDrawer(false)}>✕</button>
         </div>
-        <button type="button" className="mc-new" onClick={newChat}>＋ دردشة جديدة</button>
+        <button type="button" className="mc-new" onClick={newChat}><span>＋</span> دردشة جديدة</button>
         <input className="mc-search" placeholder="بحث في الدردشات" value={search} onChange={e => setSearch(e.target.value)} />
         <div className="mc-list">
           {groups.pinned.length > 0 && <><h3>المثبّتة</h3><ul>{groups.pinned.map(renderConv)}</ul></>}
           {groups.recent.length > 0 && <><h3>الأحدث</h3><ul>{groups.recent.map(renderConv)}</ul></>}
           {convs.length === 0 && <p className="mc-muted">لا توجد دردشات بعد.</p>}
+        </div>
+        <div className="mc-drawer-foot">
+          <button type="button" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            <span>{theme === 'dark' ? '🌙' : '☀️'}</span> المظهر {theme === 'dark' ? 'الداكن' : 'الفاتح'}
+          </button>
+          <button type="button" onClick={() => { setDrawer(false); setAbout(true) }}><span>ⓘ</span> عن التطبيق</button>
         </div>
       </aside>
 
@@ -326,7 +371,12 @@ export default function MultiChatApp() {
         {turns.length === 0 && (
           <div className="mc-empty">
             <h2>كيف أساعدك اليوم؟</h2>
-            <p>اختر نموذجًا أو أكثر من الشريحة أسفل الكتابة. عند اختيار أكثر من نموذج يفكّرون معًا ويخرجون بأفضل رد واحد.</p>
+            <p>اختر نموذجًا أو أكثر من الشريحة بالأسفل للبدء. عند اختيار أكثر من نموذج يفكّرون معًا ويخرجون بأفضل رد واحد.</p>
+            <div className="mc-suggest">
+              {SUGGESTIONS.map(x => (
+                <button key={x.title} type="button" onClick={() => { setPrompt(x.prompt); taRef.current?.focus() }}>{x.title} <span>{x.icon}</span></button>
+              ))}
+            </div>
             {modelsError && <div className="mc-notice">{modelsError} <button type="button" className="mc-link" onClick={() => { setModelsError(''); void loadModels() }}>إعادة المحاولة</button></div>}
           </div>
         )}
@@ -337,6 +387,9 @@ export default function MultiChatApp() {
             <article key={turn.id} className="mc-turn">
               <div className="mc-user">{turn.prompt}</div>
               <div className="mc-assistant">
+                {(a.by?.length ?? 0) > 0 && a.status === 'done' && (
+                  <div className="mc-by">⚙ تم التوليد بواسطة: {a.by!.map(labelOf).join(' + ')}</div>
+                )}
                 {a.status === 'loading' && (
                   <div className="mc-loading" role="status">
                     <i /><i /><i />
@@ -356,8 +409,12 @@ export default function MultiChatApp() {
                 )}
                 {a.status === 'done' && (
                   <>
-                    <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{a.text ?? ''}</ReactMarkdown></div>
-                    <small className="mc-by">{a.mergedBy ? `أفضل رد من ${a.by?.length ?? 0} نماذج` : a.by?.[0] ? labelOf(a.by[0]) : ''}</small>
+                    <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>
+                    <div className="mc-actions">
+                      <button type="button" onClick={() => void copyText(a.text ?? '')}>⧉ نسخ</button>
+                      <button type="button" onClick={() => retry(turn)} disabled={busy}>↻ إعادة توليد</button>
+                      <button type="button" onClick={() => void shareText(a.text ?? '')}>⤴ مشاركة</button>
+                    </div>
                   </>
                 )}
                 {drafts.length > 1 && a.status !== 'loading' && (
@@ -367,7 +424,7 @@ export default function MultiChatApp() {
                       <div key={id} className={`mc-draft ${d.status}`}>
                         <strong>{labelOf(id)}</strong>
                         {d.status === 'done'
-                          ? <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]}>{d.text ?? ''}</ReactMarkdown></div>
+                          ? <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{d.text ?? ''}</ReactMarkdown></div>
                           : <p className="mc-muted">{d.error}{d.retryAt != null && d.retryAt > now ? ` — يعود الساعة ${clockTime(d.retryAt)}` : ''}</p>}
                       </div>
                     ))}
@@ -380,18 +437,20 @@ export default function MultiChatApp() {
         <div ref={bottomRef} />
       </section>
 
+      {notice && <div className="mc-toast" role="status">{notice}</div>}
       <form className="mc-composer" onSubmit={send}>
         <textarea
+          ref={taRef}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           placeholder={activeSelected.length ? 'اكتب رسالتك…' : 'اختر نموذجًا واحدًا على الأقل'}
-          rows={2}
+          rows={1}
           maxLength={6000}
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
         />
         <div className="mc-composer-row">
           <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog">{chipLabel} ▾</button>
-          <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0 || busy} aria-label="إرسال">↑</button>
+          <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0 || busy} aria-label="إرسال">➤</button>
         </div>
       </form>
 
@@ -407,7 +466,7 @@ export default function MultiChatApp() {
                 <button type="button" className="mc-row" disabled={selectableIds.length === 0}
                   onClick={() => setSelected(allSelected ? selectableIds.slice(0, 1) : selectableIds)}>
                   <span><b>كل النماذج</b><small>يفكّرون معًا لأفضل رد</small></span>
-                  <span className="mc-check">{allSelected ? '✓' : ''}</span>
+                  <span className={`mc-box${allSelected ? ' on' : ''}`}>{allSelected ? '✓' : ''}</span>
                 </button>
               </li>
               {models.map(m => {
@@ -422,13 +481,26 @@ export default function MultiChatApp() {
                         <b>{m.label}</b>
                         <small>{out ? `متوقف — يعود بعد ${formatWait(returnAt - now)} (${clockTime(returnAt)})` : `${m.desc ?? m.maker} · متبقي ${left}/${dailyLimit} اليوم`}</small>
                       </span>
-                      <span className="mc-check">{selected.includes(m.id) && !out ? '✓' : ''}</span>
+                      <span className={`mc-box${selected.includes(m.id) && !out ? ' on' : ''}`}>{selected.includes(m.id) && !out ? '✓' : ''}</span>
                     </button>
                   </li>
                 )
               })}
             </ul>
-            <button type="button" className="mc-done" onClick={() => setSheet(false)}>تم</button>
+            <button type="button" className="mc-done" onClick={() => setSheet(false)}>تم (تأكيد الاختيار)</button>
+          </div>
+        </>
+      )}
+      {about && (
+        <>
+          <div className="mc-backdrop" onClick={() => setAbout(false)} />
+          <div className="mc-sheet mc-about" role="dialog" aria-label="عن التطبيق">
+            <div className="mc-grab" />
+            <img src={logo} alt="" />
+            <h2>{APP_NAME}</h2>
+            <p className="mc-muted">{CURRENT_BUILD > 0 ? `الإصدار ${CURRENT_BUILD}` : 'نسخة تطوير'} · {models.length} نماذج · {dailyLimit} رسالة يوميًا لكل نموذج</p>
+            <p className="mc-muted">دردشة بدون تسجيل. عند اختيار أكثر من نموذج يفكّرون معًا ويُعرض أفضل رد واحد. العدّاد اليومي يتصفّر الساعة 2:00 صباحًا بتوقيت القاهرة.</p>
+            <button type="button" className="mc-done" onClick={() => setAbout(false)}>تم</button>
           </div>
         </>
       )}

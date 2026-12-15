@@ -5,3 +5,4 @@ import config from '../../../app.config.json'
 export const APP_NAME: string = config.appName
 export const APP_SLUG: string = config.appSlug
 export const APP_ID: string = config.appId
+export const GITHUB_REPO: string = config.githubRepo

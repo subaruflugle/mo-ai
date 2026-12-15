@@ -40,7 +40,7 @@ cd client/android && ./gradlew assembleDebug
 ## الربط مع GitHub / GitHub integration
 
 - **CI:** `.github/workflows/ci.yml` يفحص الأنواع والـ lint والاختبارات على كل push وpull request.
-- **APK:** `android-apk.yml` يبني التطبيق ويرفعه في Releases (`apk-latest`) عند أي تغيير في الواجهة.
+- **APK:** `android-apk.yml` يبني التطبيق ويرفعه في Releases (`latest`) عند أي تغيير في الواجهة.
 - **نشر الـ Worker تلقائيًا:** `deploy-worker.yml`. أضف سرًا باسم `CLOUDFLARE_API_TOKEN` في GitHub (Settings، Secrets and variables، Actions) من قالب "Edit Cloudflare Workers". بدونه لا يفعل شيئًا.
 - **Dependabot:** تحديثات أسبوعية للحزم والـ Actions.
 
