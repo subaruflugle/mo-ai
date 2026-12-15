@@ -1,20 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App'
-import { ServerSetup } from './components/server-setup'
-import { getServerUrl, isNativeApp } from './lib/server-url'
+import MultiChatApp from './MultiChatApp'
+import UpdateGate from './UpdateGate'
 
-const root = createRoot(document.getElementById('root')!)
-
-if (import.meta.env.VITE_CHAT_API_URL) {
-  void Promise.all([import('./MultiChatApp'), import('./UpdateGate')]).then(([{ default: MultiChatApp }, { default: UpdateGate }]) => {
-    root.render(<StrictMode><UpdateGate><MultiChatApp /></UpdateGate></StrictMode>)
-  })
-} else {
-  root.render(
-    <StrictMode>
-      {isNativeApp() && !getServerUrl() ? <ServerSetup /> : <App />}
-    </StrictMode>,
-  )
-}
+createRoot(document.getElementById('root')!).render(
+  <StrictMode><UpdateGate><MultiChatApp /></UpdateGate></StrictMode>,
+)

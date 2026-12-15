@@ -17,8 +17,6 @@ jobs:
       - run: npm ci
       - name: Worker syntax
         run: node --check worker/index.js
-      - name: Server typecheck
-        run: npx tsc --noEmit -p server
       - name: Client typecheck
         run: npx tsc -b
         working-directory: client

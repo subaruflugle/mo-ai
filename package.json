@@ -1,24 +1,14 @@
 {
-  "name": "@app/monorepo",
+  "name": "mo-ai",
   "private": true,
   "workspaces": [
-    "shared",
-    "server",
     "client"
   ],
   "scripts": {
-    "dev": "concurrently --kill-others-on-fail --names server,client \"npm run dev -w server\" \"npm run dev -w client\"",
-    "dev:lan": "concurrently --kill-others-on-fail --names server,client \"npm run dev -w server\" \"npm run dev -w client -- --host\"",
-    "test": "npm run test -w server && npm run test -w client --if-present",
-    "build": "npm run build -w server && npm run build -w client",
-    "lint": "npm run lint -w server",
-    "build:server": "npm run build -w server",
-    "test:migrations": "npm run test:migrations -w server",
-    "db:migration:up": "npm run db:migration:up -w server",
-    "db:migration:down": "npm run db:migration:down -w server",
-    "db:migration:fresh": "npm run db:migration:fresh -w server",
-    "db:migration:status": "npm run db:migration:status -w server",
-    "db:migration:create": "npm run db:migration:create -w server",
+    "dev": "npm run dev -w client",
+    "build": "npm run build -w client",
+    "test": "npm run test -w client",
+    "lint": "npm run lint -w client",
     "android:sync": "npm run build -w client -- --mode android && node scripts/set-app-name.mjs && npm run cap:sync -w client",
     "android:name": "node scripts/set-app-name.mjs"
   },
@@ -29,11 +19,6 @@
   "engines": {
     "node": ">=20.18.0 <25.0.0",
     "npm": ">=10.0.0"
-  },
-  "allowScripts": {
-    "better-sqlite3@12.10.0": true,
-    "esbuild@0.28.2": true,
-    "msw@2.14.6": true
   },
   "version": "1.0.0"
 }
