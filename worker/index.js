@@ -15,11 +15,20 @@ const MODELS = [
   { id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout', maker: 'Meta', desc: 'سريع ويتحمل محادثات طويلة' },
 ];
 
+// Reasoning models spend the whole token budget "thinking" and return nothing; turn that off.
+const NO_THINK = { chat_template_kwargs: { enable_thinking: false } };
+const EXTRA = {
+  '@cf/google/gemma-4-26b-a4b-it': NO_THINK,
+  '@cf/qwen/qwen3.8-27b': NO_THINK,
+  '@cf/zai-org/glm-4.7-flash': NO_THINK,
+  '@cf/openai/gpt-oss-120b': { reasoning: { effort: 'low' } },
+};
+
 const DAILY_LIMIT = 100;         // messages per user per model per UTC day
 const IP_DAILY_LIMIT = 3000;     // anti-abuse ceiling per network address per day (shared mobile networks)
 const MAX_MESSAGES = 20;
 const MAX_CHARS = 30000;
-const MAX_TOKENS = 1500;
+const MAX_TOKENS = 3000;
 const PER_MINUTE = 60;           // requests per IP per minute (best effort, per isolate)
 const TIMEOUT_MS = 90000;
 const UID_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -79,6 +88,9 @@ function classify(err) {
   }
   if (/timeout/i.test(m)) {
     return { code: 'timeout', retryAfter: 0, error: 'استغرق النموذج وقتًا طويلًا.' };
+  }
+  if (/empty/i.test(m)) {
+    return { code: 'error', retryAfter: 0, error: 'لم ينتج النموذج ردًا. أعد المحاولة أو جرّب نموذجًا آخر.' };
   }
   return { code: 'error', retryAfter: 0, error: 'تعذّر الحصول على رد من هذا النموذج.' };
 }
@@ -159,7 +171,7 @@ async function handleChat(request, env, ctx) {
   const started = Date.now();
   try {
     const res = await Promise.race([
-      env.AI.run(model.id, { messages: messages, max_tokens: MAX_TOKENS }),
+      env.AI.run(model.id, Object.assign({ messages: messages, max_tokens: MAX_TOKENS }, EXTRA[model.id])),
       new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timeout')); }, TIMEOUT_MS); }),
     ]);
     const answer = extractText(res);
