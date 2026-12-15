@@ -11,10 +11,6 @@ if (import.meta.env.VITE_CHAT_API_URL) {
   void Promise.all([import('./MultiChatApp'), import('./UpdateGate')]).then(([{ default: MultiChatApp }, { default: UpdateGate }]) => {
     root.render(<StrictMode><UpdateGate><MultiChatApp /></UpdateGate></StrictMode>)
   })
-} else if (import.meta.env.VITE_SUPABASE_MVP === 'true') {
-  void import('./SupabaseMvpApp').then(({ default: SupabaseMvpApp }) => {
-    root.render(<StrictMode><SupabaseMvpApp /></StrictMode>)
-  })
 } else {
   root.render(
     <StrictMode>
