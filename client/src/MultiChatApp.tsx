@@ -13,7 +13,11 @@ import {
   getUid, loadBlocked, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
   randomId, saveBlocked, saveConversations, saveCurrent, saveLang, saveProjects, saveSelected, saveTheme,
 } from './chat/store'
-import { ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
+import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
+import {
+  IconArrowUp, IconAsk, IconBulb, IconChat, IconCheck, IconClose, IconCode, IconCopy, IconEdit, IconFolder, IconGear,
+  IconMenu, IconPin, IconPlus, IconRefresh, IconSearch, IconShare, IconStop, IconTrash, IconWrite,
+} from './chat/icons'
 import './multichat.css'
 
 // Anonymous chat: no account, no keys. One model answers directly; several selected models
@@ -24,9 +28,7 @@ const API_URL = ((import.meta.env.VITE_CHAT_API_URL as string | undefined) ?? ''
 // Wrapper so event handlers read the clock outside of render.
 const nowMs = () => Date.now()
 
-const mdComponents = {
-  table: (props: React.ComponentProps<'table'>) => <div className="mc-table"><table {...props} /></div>,
-}
+const SUGGEST_ICONS = [IconWrite, IconCode, IconBulb, IconAsk]
 
 type CallResult =
   | { ok: true; text: string; ms: number }
@@ -66,6 +68,11 @@ export default function MultiChatApp() {
   const [notice, setNotice] = useState('')
   const uid = useMemo(() => getUid(), [])
   const t = STRINGS[lang]
+  const copyRef = useRef<(text: string, message?: string) => void>(() => {})
+  const mdComponents = useMemo(() => ({
+    table: (props: React.ComponentProps<'table'>) => <div className="mc-table"><table {...props} /></div>,
+    pre: (props: React.ComponentProps<'pre'>) => <CodeBlock label={t.copyCode} onCopy={code => copyRef.current(code)}>{props.children}</CodeBlock>,
+  }), [t])
   const dir = lang === 'ar' ? 'rtl' : 'ltr'
   const theme = themePref === 'system' ? (sysDark ? 'dark' : 'light') : themePref
   const aborters = useRef<Set<AbortController>>(new Set())
@@ -110,6 +117,11 @@ export default function MultiChatApp() {
   }, [])
 
   useEffect(() => { convsRef.current = convs }, [convs])
+  useEffect(() => {
+    copyRef.current = (text, message) => {
+      navigator.clipboard.writeText(text).then(() => flash(message ?? t.copied), () => flash(t.copyFailed))
+    }
+  })
   // Fetch on mount; state is only set after the requests resolve.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void loadModels(); void loadUsage() }, [loadModels, loadUsage])
@@ -134,7 +146,7 @@ export default function MultiChatApp() {
   useEffect(() => {
     document.documentElement.dir = dir
     document.documentElement.lang = lang
-    document.body.style.background = theme === 'dark' ? '#1f1e1d' : '#faf9f5'
+    document.body.style.background = theme === 'dark' ? '#131314' : '#f8f9fa'
   }, [dir, lang, theme])
   useEffect(() => { bottomRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' }) }, [turns])
   useEffect(() => {
@@ -267,9 +279,9 @@ export default function MultiChatApp() {
     void runTurn(convId, turn, history)
   }
 
-  function send(event?: FormEvent) {
+  function send(event?: FormEvent, override?: string) {
     event?.preventDefault()
-    const text = clampWords(prompt.trim(), MAX_MESSAGE_WORDS)
+    const text = clampWords((override ?? prompt).trim(), MAX_MESSAGE_WORDS)
     const targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
     if (!text || targets.length === 0 || busy) return
     const skipped = selected.filter(id => !targets.includes(id))
@@ -286,7 +298,7 @@ export default function MultiChatApp() {
       setCurrentId(convId)
     }
     setPendingProject(null)
-    setPrompt('')
+    if (override === undefined) setPrompt('')
     startTurn(convId, text, targets)
   }
 
@@ -301,6 +313,12 @@ export default function MultiChatApp() {
   function stopAll() {
     aborters.current.forEach(a => a.abort())
     aborters.current.clear()
+    // Aborted requests never write their result, so close any turn still marked as loading.
+    setConvs(prev => prev.some(c => c.turns.some(x => x.answer.status === 'loading'))
+      ? prev.map(c => ({ ...c, turns: c.turns.map(x => x.answer.status === 'loading'
+          ? { ...x, answer: { status: 'error', error: t.stopped } as Answer }
+          : x) }))
+      : prev)
   }
   function newChat(projectId: string | null = null) {
     stopAll()
@@ -365,8 +383,6 @@ export default function MultiChatApp() {
   const groups = sortConversations(convs.filter(c => !needle || c.title.toLowerCase().includes(needle)))
   const menuConv = menu ? convs.find(c => c.id === menu.id) : undefined
   const projectView = view.kind === 'project' ? projectOf(view.id) : undefined
-  const home = view.kind === 'chat' && !current
-  const showTabs = home || view.kind !== 'chat'
   const title = view.kind === 'projects' ? t.projects : view.kind === 'project' ? (projectView?.name ?? t.projects) : (current?.title ?? '')
 
   if (!API_URL) {
@@ -381,20 +397,20 @@ export default function MultiChatApp() {
   return (
     <main className="mc-page" dir={dir} lang={lang} data-theme={theme}>
       <header className="mc-top">
-        <button type="button" className="mc-round" aria-label={t.menu} onClick={() => setDrawer(true)}>☰</button>
+        <button type="button" className="mc-round" aria-label={t.menu} onClick={() => setDrawer(true)}><IconMenu /></button>
         <h1>{title}</h1>
-        <button type="button" className="mc-round" aria-label={t.newChat} onClick={() => newChat()}>✎</button>
+        <button type="button" className="mc-round" aria-label={t.newChat} onClick={() => newChat()}><IconEdit /></button>
       </header>
 
       {drawer && <div className="mc-backdrop" onClick={() => setDrawer(false)} />}
       <aside className={`mc-drawer${drawer ? ' open' : ''}`} aria-label={t.chats} aria-hidden={!drawer}>
         <div className="mc-drawer-head">
-          <span className="mc-wordmark">{APP_NAME}</span>
-          <button type="button" className="mc-icon" aria-label={t.close} onClick={() => setDrawer(false)}>✕</button>
+          <span className="mc-brand"><img src={logo} alt="" /><span className="mc-wordmark">{APP_NAME}</span></span>
+          <button type="button" className="mc-icon" aria-label={t.close} onClick={() => setDrawer(false)}><IconClose /></button>
         </div>
         <nav className="mc-nav">
-          <button type="button" onClick={() => newChat()}><span>💬</span>{t.chats}</button>
-          <button type="button" onClick={() => { setView({ kind: 'projects' }); setDrawer(false) }}><span>🗂</span>{t.projects}</button>
+          <button type="button" onClick={() => newChat()}><span className="ic chat"><IconChat /></span>{t.chats}</button>
+          <button type="button" onClick={() => { setView({ kind: 'projects' }); setDrawer(false) }}><span className="ic folder"><IconFolder /></span>{t.projects}</button>
         </nav>
         <div className="mc-list">
           {groups.pinned.length > 0 && <><h3>{t.pinned}</h3><ul>{groups.pinned.map(row)}</ul></>}
@@ -402,9 +418,9 @@ export default function MultiChatApp() {
           {convs.length === 0 && <p className="mc-muted">{t.noChats}</p>}
         </div>
         <div className="mc-drawer-foot">
-          <button type="button" className="mc-round" aria-label={t.settings} onClick={() => { setDrawer(false); setDialog({ t: 'settings' }) }}>⚙</button>
-          <input className="mc-search" placeholder={t.search} value={search} onChange={e => setSearch(e.target.value)} />
-          <button type="button" className="mc-round solid" aria-label={t.newChat} onClick={() => newChat()}>✎</button>
+          <button type="button" className="mc-round" aria-label={t.settings} onClick={() => { setDrawer(false); setDialog({ t: 'settings' }) }}><IconGear /></button>
+          <label className="mc-searchbox"><IconSearch /><input placeholder={t.search} value={search} onChange={e => setSearch(e.target.value)} /></label>
+          <button type="button" className="mc-round solid" aria-label={t.newChat} onClick={() => newChat()}><IconEdit /></button>
         </div>
       </aside>
 
@@ -412,15 +428,16 @@ export default function MultiChatApp() {
         <section className="mc-thread" aria-live="polite">
           {turns.length === 0 && (
             <div className="mc-empty">
-              <img src={logo} alt="" className="mc-empty-logo" />
+              <span className="mc-logo-glow"><img src={logo} alt="" className="mc-empty-logo" /></span>
               <h2>{t.appGreeting}</h2>
-              <span className="mc-pill">{t.dailyPill(dailyLimit)}</span>
+              <span className="mc-pill"><i />{t.dailyPill(dailyLimit)}</span>
               {pendingProject && <span className="mc-pill accent">{t.inProject(projectOf(pendingProject)?.name ?? '')}</span>}
               <p>{t.homeHint}</p>
               <div className="mc-suggest">
-                {t.suggestions.map(x => (
-                  <button key={x.title} type="button" onClick={() => { setPrompt(x.prompt); taRef.current?.focus() }}>{x.title}</button>
-                ))}
+                {t.suggestions.map((x, i) => {
+                  const Ic = SUGGEST_ICONS[i % SUGGEST_ICONS.length]
+                  return <button key={x.title} type="button" disabled={busy || activeSelected.length === 0} onClick={() => send(undefined, x.prompt)}><Ic />{x.title}</button>
+                })}
               </div>
               {modelsError && <div className="mc-notice">{t.modelsLoadFailed} <button type="button" className="mc-link" onClick={() => { setModelsError(false); void loadModels() }}>{t.retry}</button></div>}
             </div>
@@ -432,9 +449,10 @@ export default function MultiChatApp() {
               <article key={turn.id} className="mc-turn">
                 <div className="mc-user">{turn.prompt}</div>
                 <div className="mc-assistant">
-                  {(a.by?.length ?? 0) > 0 && a.status === 'done' && (
-                    <div className="mc-by">⚙ {t.generatedBy}: {a.by!.map(labelOf).join(' + ')}</div>
-                  )}
+                  <div className="mc-by">
+                    <img src={logo} alt="" /><b>{APP_NAME}</b><span>·</span>
+                    <em dir="ltr">{(a.status === 'done' && a.by?.length ? a.by : turn.models).map(labelOf).join(' + ')}</em>
+                  </div>
                   {a.status === 'loading' && (
                     <div className="mc-loading" role="status">
                       <i /><i /><i />
@@ -456,9 +474,9 @@ export default function MultiChatApp() {
                     <>
                       <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>
                       <div className="mc-actions">
-                        <button type="button" onClick={() => void copyText(a.text ?? '')}>⧉ {t.copy}</button>
-                        <button type="button" onClick={() => retry(turn)} disabled={busy}>↻ {t.regenerate}</button>
-                        <button type="button" onClick={() => void shareText(a.text ?? '')}>⤴ {t.share}</button>
+                        <button type="button" onClick={() => void copyText(a.text ?? '')}><IconCopy />{t.copy}</button>
+                        <button type="button" onClick={() => retry(turn)} disabled={busy}><IconRefresh />{t.regenerate}</button>
+                        <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>
                       </div>
                     </>
                   )}
@@ -485,14 +503,14 @@ export default function MultiChatApp() {
 
       {view.kind === 'projects' && (
         <section className="mc-thread mc-page-body">
-          <button type="button" className="mc-btn primary wide" onClick={() => setDialog({ t: 'newProject' })}>＋ {t.newProject}</button>
-          {projects.length === 0 && <p className="mc-muted center">{t.projectsEmpty}</p>}
+          <button type="button" className="mc-btn primary wide" onClick={() => setDialog({ t: 'newProject' })}><IconPlus />{t.newProject}</button>
+          {projects.length === 0 && <div className="mc-empty-projects"><span><IconFolder /></span><p>{t.projectsEmpty}</p></div>}
           <ul className="mc-cards">
             {projects.map(p => (
               <li key={p.id}>
                 <button type="button" className="mc-card" onClick={() => setView({ kind: 'project', id: p.id })}>
-                  <b>{p.name}</b>
-                  <small>{t.chatCount(convs.filter(c => c.projectId === p.id).length)}</small>
+                  <span className="mc-card-ic"><IconFolder /></span>
+                  <span className="mc-card-txt"><b>{p.name}</b><small>{t.chatCount(convs.filter(c => c.projectId === p.id).length)}</small></span>
                 </button>
               </li>
             ))}
@@ -507,7 +525,7 @@ export default function MultiChatApp() {
             <button type="button" className="mc-btn" onClick={() => setDialog({ t: 'renameProject', id: projectView.id })}>{t.rename}</button>
             <button type="button" className="mc-btn danger-text" onClick={() => setDialog({ t: 'deleteProject', id: projectView.id })}>{t.delete}</button>
           </div>
-          <button type="button" className="mc-btn primary wide" onClick={() => newChat(projectView.id)}>＋ {t.newChatInProject}</button>
+          <button type="button" className="mc-btn primary wide" onClick={() => newChat(projectView.id)}><IconPlus />{t.newChatInProject}</button>
           {convs.filter(c => c.projectId === projectView.id).length === 0
             ? <p className="mc-muted center">{t.noChatsInProject}</p>
             : <ul className="mc-list-plain">{sortConversations(convs.filter(c => c.projectId === projectView.id)).pinned.concat(sortConversations(convs.filter(c => c.projectId === projectView.id)).recent).map(row)}</ul>}
@@ -527,19 +545,19 @@ export default function MultiChatApp() {
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
           />
           <div className="mc-composer-row">
-            <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog">{chipLabel} ▾</button>
+            <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog"><span dir="auto">{chipLabel}</span> <i>▾</i></button>
             {wordCount > MAX_MESSAGE_WORDS - 1000 && <span className="mc-count">{t.charCount(wordCount, MAX_MESSAGE_WORDS)}</span>}
-            <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0 || busy} aria-label={t.send}>↑</button>
+            {busy
+              ? <button type="button" className="mc-send stop" aria-label={t.stop} onClick={stopAll}><IconStop /></button>
+              : <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0} aria-label={t.send}><IconArrowUp /></button>}
           </div>
         </form>
       )}
 
-      {showTabs && (
-        <nav className="mc-tabs">
-          <button type="button" className={view.kind === 'chat' ? 'on' : ''} onClick={() => newChat()}><span>💬</span>{t.chats}</button>
-          <button type="button" className={view.kind !== 'chat' ? 'on' : ''} onClick={() => setView({ kind: 'projects' })}><span>🗂</span>{t.projects}</button>
-        </nav>
-      )}
+      <nav className="mc-tabs">
+        <button type="button" className={view.kind === 'chat' ? 'on' : ''} onClick={() => { if (view.kind !== 'chat') setView({ kind: 'chat' }) }}><span className="ic chat"><IconChat /></span>{t.chats}</button>
+        <button type="button" className={view.kind !== 'chat' ? 'on' : ''} onClick={() => setView({ kind: 'projects' })}><span className="ic folder"><IconFolder /></span>{t.projects}</button>
+      </nav>
 
       {menu && menuConv && (
         <>
@@ -548,10 +566,10 @@ export default function MultiChatApp() {
             top: Math.min(menu.y, window.innerHeight - 230),
             left: Math.min(Math.max(8, menu.x - 100), window.innerWidth - 228),
           }}>
-            <li><button type="button" role="menuitem" onClick={() => { patchConv(menuConv.id, c => ({ ...c, pinned: !c.pinned })); setMenu(null) }}>{menuConv.pinned ? `⚲ ${t.unpin}` : `📌 ${t.pin}`}</button></li>
-            <li><button type="button" role="menuitem" onClick={() => { setDialog({ t: 'rename', id: menuConv.id }); setMenu(null) }}>✎ {t.rename}</button></li>
-            <li><button type="button" role="menuitem" onClick={() => { setDialog({ t: 'pick', id: menuConv.id }); setMenu(null) }}>🗂 {t.addToProject}</button></li>
-            <li className="sep"><button type="button" role="menuitem" className="danger-text" onClick={() => { setDialog({ t: 'delete', id: menuConv.id }); setMenu(null) }}>🗑 {t.delete}</button></li>
+            <li><button type="button" role="menuitem" onClick={() => { patchConv(menuConv.id, c => ({ ...c, pinned: !c.pinned })); setMenu(null) }}><span className="ic pin"><IconPin /></span>{menuConv.pinned ? t.unpin : t.pin}</button></li>
+            <li><button type="button" role="menuitem" onClick={() => { setDialog({ t: 'rename', id: menuConv.id }); setMenu(null) }}><span className="ic"><IconEdit /></span>{t.rename}</button></li>
+            <li><button type="button" role="menuitem" onClick={() => { setDialog({ t: 'pick', id: menuConv.id }); setMenu(null) }}><span className="ic folder"><IconFolder /></span>{t.addToProject}</button></li>
+            <li className="sep"><button type="button" role="menuitem" className="danger-text" onClick={() => { setDialog({ t: 'delete', id: menuConv.id }); setMenu(null) }}><span className="ic"><IconTrash /></span>{t.delete}</button></li>
           </ul>
         </>
       )}
@@ -581,9 +599,9 @@ export default function MultiChatApp() {
               onClick={() => { patchConv(dialog.id, c => ({ ...c, projectId: undefined })); setDialog(null) }}>{t.noProject}</button></li>
             {projects.map(p => (
               <li key={p.id}><button type="button" className={convs.find(c => c.id === dialog.id)?.projectId === p.id ? 'on' : ''}
-                onClick={() => { patchConv(dialog.id, c => ({ ...c, projectId: p.id })); setDialog(null) }}>🗂 {p.name}</button></li>
+                onClick={() => { patchConv(dialog.id, c => ({ ...c, projectId: p.id })); setDialog(null) }}><IconFolder /> {p.name}</button></li>
             ))}
-            <li><button type="button" onClick={() => setDialog({ t: 'newProject', assign: dialog.id })}>＋ {t.newProject}</button></li>
+            <li><button type="button" onClick={() => setDialog({ t: 'newProject', assign: dialog.id })}><IconPlus /> {t.newProject}</button></li>
           </ul>
         </Modal>
       )}
@@ -620,7 +638,7 @@ export default function MultiChatApp() {
                 <button type="button" className="mc-row" disabled={selectableIds.length === 0}
                   onClick={() => setSelected(allSelected ? selectableIds.slice(0, 1) : selectableIds)}>
                   <span><b>{t.allModels}</b><small>{t.thinkTogether}</small></span>
-                  <span className={`mc-box${allSelected ? ' on' : ''}`}>{allSelected ? '✓' : ''}</span>
+                  <span className={`mc-box${allSelected ? ' on' : ''}`}>{allSelected ? <IconCheck /> : null}</span>
                 </button>
               </li>
               {models.map(m => {
@@ -636,7 +654,7 @@ export default function MultiChatApp() {
                         <b>{m.label}</b>
                         <small>{out ? t.pausedUntil(formatWait(returnAt - now, lang), clockTime(returnAt, lang)) : `${lang === 'ar' ? (m.desc ?? m.maker) : m.maker} · ${t.left(left, dailyLimit)}`}</small>
                       </span>
-                      <span className={`mc-box${on ? ' on' : ''}`}>{on ? '✓' : ''}</span>
+                      <span className={`mc-box${on ? ' on' : ''}`}>{on ? <IconCheck /> : null}</span>
                     </button>
                   </li>
                 )

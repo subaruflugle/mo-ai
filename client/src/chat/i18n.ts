@@ -31,15 +31,15 @@ const ar = {
   modelsLoadFailed: 'تعذّر تحميل قائمة النماذج. تحقّق من الاتصال بالإنترنت.',
   apiMissing: 'عنوان خدمة الدردشة غير مضبوط في هذه النسخة (VITE_CHAT_API_URL).',
   suggestions: [
-    { title: 'كتابة وتلخيص', prompt: 'لخّص لي النص التالي في نقاط واضحة:\n' },
-    { title: 'برمجة وأكواد', prompt: 'ساعدني في كتابة كود لـ ' },
-    { title: 'أفكار وإبداع', prompt: 'أعطني 5 أفكار إبداعية عن ' },
-    { title: 'بحث واستفسار', prompt: 'اشرح لي بشكل مبسّط: ' },
+    { title: 'كتابة وتلخيص', prompt: 'لخّص لي أهم قواعد الإنتاجية وإدارة الوقت في نقاط عملية' },
+    { title: 'برمجة وأكواد', prompt: 'اكتب لي كود HTML و JavaScript لإنشاء عداد تفاعلي أنيق' },
+    { title: 'أفكار وإبداع', prompt: 'اقترح لي 5 أفكار مبتكرة لتطبيق موبايل يعتمد على الذكاء الاصطناعي' },
+    { title: 'بحث واستفسار', prompt: 'اشرح لي الفرق بين الذكاء الاصطناعي التوليدي وتعلم الآلة ببساطة' },
   ],
   updateTitle: 'تحديث جديد متاح', updateBody: (app: string, v: string) => `لازم تحدّث ${app} إلى الإصدار ${v} علشان تكمل استخدامه.`,
   updateNow: 'تحديث الآن', updating: 'جارٍ التحميل…', installUpdate: 'تثبيت التحديث',
   charCount: (n: number, max: number) => `${n}/${max} كلمة`,
-  modelPaused: 'هذا النموذج متوقف الآن.',
+  modelPaused: 'هذا النموذج متوقف الآن.', stop: 'إيقاف', stopped: 'تم إيقاف التوليد.', copyCode: 'نسخ الكود',
   skipped: (names: string) => `تم استبعاد النماذج المتوقفة: ${names}`,
 }
 
@@ -74,15 +74,15 @@ const en: typeof ar = {
   modelsLoadFailed: "Couldn't load the model list. Check your connection.",
   apiMissing: 'Chat service address is not set in this build (VITE_CHAT_API_URL).',
   suggestions: [
-    { title: 'Write & summarize', prompt: 'Summarize the following text in clear points:\n' },
-    { title: 'Code', prompt: 'Help me write code for ' },
-    { title: 'Ideas & creativity', prompt: 'Give me 5 creative ideas about ' },
-    { title: 'Learn & ask', prompt: 'Explain simply: ' },
+    { title: 'Write & summarize', prompt: 'Summarize the key rules of productivity and time management in practical points' },
+    { title: 'Code', prompt: 'Write HTML and JavaScript code for an elegant interactive counter' },
+    { title: 'Ideas & creativity', prompt: 'Suggest 5 innovative mobile app ideas based on AI' },
+    { title: 'Learn & ask', prompt: 'Explain the difference between generative AI and machine learning in simple terms' },
   ],
   updateTitle: 'Update available', updateBody: (app, v) => `You need to update ${app} to version ${v} to keep using it.`,
   updateNow: 'Update now', updating: 'Downloading…', installUpdate: 'Install update',
   charCount: (n, max) => `${n}/${max} words`,
-  modelPaused: 'This model is paused right now.',
+  modelPaused: 'This model is paused right now.', stop: 'Stop', stopped: 'Generation stopped.', copyCode: 'Copy code',
   skipped: (names) => `Skipped paused models: ${names}`,
 }
 
