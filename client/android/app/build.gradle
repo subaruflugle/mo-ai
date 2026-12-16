@@ -20,18 +20,18 @@ android {
     // which Android requires for an in-app update to install over the previous version.
     // Without it (local builds) the default debug key is used.
     signingConfigs {
-        if (System.getenv("KEYSTORE_FILE")) {
-            release {
-                storeFile file(System.getenv("KEYSTORE_FILE"))
-                storePassword System.getenv("KEYSTORE_PASSWORD")
-                keyAlias System.getenv("KEY_ALIAS")
-                keyPassword System.getenv("KEYSTORE_PASSWORD")
-            }
+        release {
+            // CI secrets win when present; otherwise the fixed key stored in the repo is used (owner-approved).
+            def envKs = System.getenv("KEYSTORE_FILE")
+            storeFile envKs ? file(envKs) : file("mo-ai.keystore")
+            storePassword System.getenv("KEYSTORE_PASSWORD") ?: "moai-update"
+            keyAlias System.getenv("KEY_ALIAS") ?: "mo-ai"
+            keyPassword System.getenv("KEYSTORE_PASSWORD") ?: "moai-update"
         }
     }
     buildTypes {
         release {
-            signingConfig System.getenv("KEYSTORE_FILE") ? signingConfigs.release : signingConfigs.debug
+            signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
