@@ -6,8 +6,8 @@ import { APP_NAME } from './lib/app-config'
 import { CURRENT_BUILD } from './lib/updater'
 import logo from './assets/logo.png'
 import type { Answer, Conversation, Draft, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
-import { clockTime, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
-import { MAX_MESSAGE_CHARS, STRINGS } from './chat/i18n'
+import { clampWords, clockTime, countWords, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
+import { MAX_MESSAGE_WORDS, STRINGS } from './chat/i18n'
 import type { Lang } from './chat/i18n'
 import {
   getUid, loadBlocked, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
@@ -237,7 +237,7 @@ export default function MultiChatApp() {
     }
 
     setAnswer(convId, turn.id, { status: 'loading', phase: 'merging' })
-    const merge: Msg = { role: 'user', content: mergePrompt(turn.prompt, good.map(g => g.r.text)) }
+    const merge: Msg = { role: 'user', content: mergePrompt(turn.prompt, good.map(g => g.r.text), good.map(g => labelOf(g.id))) }
     for (const cand of pickSynthesizers(good.map(g => g.id))) {
       const r = await callModel(cand, [merge])
       if (r.ok) {
@@ -269,9 +269,11 @@ export default function MultiChatApp() {
 
   function send(event?: FormEvent) {
     event?.preventDefault()
-    const text = prompt.trim().slice(0, MAX_MESSAGE_CHARS)
+    const text = clampWords(prompt.trim(), MAX_MESSAGE_WORDS)
     const targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
     if (!text || targets.length === 0 || busy) return
+    const skipped = selected.filter(id => !targets.includes(id))
+    if (skipped.length) flash(t.skipped(skipped.map(labelOf).join(', ')))
     let convId = currentId
     if (!convId || !convsRef.current.some(c => c.id === convId)) {
       convId = randomId()
@@ -290,9 +292,9 @@ export default function MultiChatApp() {
 
   function retry(turn: Turn) {
     if (!current || busy) return
-    const targets = turn.models.filter(usable)
-    const use = targets.length ? targets : activeSelected
-    if (use.length === 0) return
+    // Never swap in a different model: retry only with the models this turn was asked of.
+    const use = turn.models.filter(usable)
+    if (use.length === 0) { flash(t.modelPaused); return }
     startTurn(current.id, turn.prompt, use, turn)
   }
 
@@ -348,6 +350,7 @@ export default function MultiChatApp() {
     await copyText(text, t.copiedShare)
   }
 
+  const wordCount = countWords(prompt)
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.includes(id))
   const chipLabel = activeSelected.length === 0
@@ -518,15 +521,14 @@ export default function MultiChatApp() {
           <textarea
             ref={taRef}
             value={prompt}
-            onChange={e => setPrompt(e.target.value.slice(0, MAX_MESSAGE_CHARS))}
+            onChange={e => setPrompt(clampWords(e.target.value, MAX_MESSAGE_WORDS))}
             placeholder={activeSelected.length ? t.placeholder : t.pickModelFirst}
             rows={1}
-            maxLength={MAX_MESSAGE_CHARS}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
           />
           <div className="mc-composer-row">
             <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog">{chipLabel} ▾</button>
-            {prompt.length > MAX_MESSAGE_CHARS - 1000 && <span className="mc-count">{t.charCount(prompt.length, MAX_MESSAGE_CHARS)}</span>}
+            {wordCount > MAX_MESSAGE_WORDS - 1000 && <span className="mc-count">{t.charCount(wordCount, MAX_MESSAGE_WORDS)}</span>}
             <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0 || busy} aria-label={t.send}>↑</button>
           </div>
         </form>

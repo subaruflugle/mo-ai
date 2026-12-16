@@ -196,11 +196,12 @@ describe('MultiChatApp', () => {
     expect(container.querySelector('.mc-page')?.getAttribute('data-theme')).toBe('light')
   })
 
-  it('limits a message to 5000 characters', async () => {
+  it('limits a message to 5000 words', async () => {
     mockApi(c => ok(`رد ${c.model}`))
     await mount()
-    await type('ا'.repeat(6000))
-    expect(box().value.length).toBe(5000)
+    await type(Array.from({ length: 6000 }, (_, i) => `كلمة${i}`).join(' '))
+    expect(box().value.trim().split(/\s+/).length).toBe(5000)
+    expect(text()).toContain('5000/5000')
   })
 
   it('restores the last conversation after a reload', async () => {

@@ -12,7 +12,7 @@ export const SYNTH_PRIORITY = [
 ]
 
 const MAX_DRAFT_CHARS = 3500
-const MAX_HISTORY_CHARS = 10_000
+const MAX_HISTORY_CHARS = 40_000
 
 export function pickSynthesizers(available: string[]): string[] {
   const rank = (id: string) => { const i = SYNTH_PRIORITY.indexOf(id); return i === -1 ? 99 : i }
@@ -34,12 +34,30 @@ export function historyMessages(turns: Turn[]): Msg[] {
   return out
 }
 
-export function mergePrompt(question: string, drafts: string[]): string {
+export function countWords(text: string): number {
+  const m = text.trim().match(/\S+/g)
+  return m ? m.length : 0
+}
+
+/** Cuts the text after `max` words, keeping the original spacing of what remains. */
+export function clampWords(text: string, max: number): string {
+  let count = 0
+  const re = /\S+/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    count += 1
+    if (count === max) return text.slice(0, m.index + m[0].length)
+  }
+  return text
+}
+
+export function mergePrompt(question: string, drafts: string[], names: string[] = []): string {
   const parts = drafts.map((d, i) => `--- المسودة ${i + 1} ---\n${d.length > MAX_DRAFT_CHARS ? d.slice(0, MAX_DRAFT_CHARS) + '…' : d}`)
   return [
     'أمامك سؤال المستخدم وعدة مسودات إجابة كتبتها نماذج ذكاء اصطناعي مختلفة.',
     'اكتب إجابة نهائية واحدة هي الأفضل: صحيحة وكاملة وواضحة. اجمع نقاط القوة في المسودات، وصحّح أي خطأ أو تعارض بينها، واحذف الحشو.',
-    'اكتب بلغة المستخدم نفسها. لا تذكر المسودات ولا النماذج ولا أنك دمجت ردودًا.',
+    'اكتب بلغة المستخدم نفسها. لا تذكر المسودات ولا أنك دمجت ردودًا.',
+    names.length ? `إذا سأل المستخدم عن هويتك أو من يجيبه، فقل بصدق إن الرد من فريق نماذج يفكّرون معًا هم: ${names.join(' و')}، ولا تدّعِ أنك نموذج واحد أو ChatGPT.` : '',
     '',
     'سؤال المستخدم:',
     question,

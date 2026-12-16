@@ -27,16 +27,16 @@ const EXTRA = {
 const DAILY_LIMIT = 100;         // messages per user per model per UTC day
 const IP_DAILY_LIMIT = 3000;     // anti-abuse ceiling per network address per day (shared mobile networks)
 const MAX_MESSAGES = 20;
-const MAX_CHARS = 30000;
+const MAX_CHARS = 90000;         // whole request (a 5000-word message plus history)
 const MAX_TOKENS = 3000;
 const PER_MINUTE = 60;           // requests per IP per minute (best effort, per isolate)
 const TIMEOUT_MS = 90000;
 const UID_RE = /^[A-Za-z0-9_-]{16,64}$/;
-// Each model is told what it really is, otherwise most of them claim to be ChatGPT.
+// Each model is told exactly what it is, otherwise most of them claim to be ChatGPT.
 function systemPrompt(m) {
-  return 'أنت ' + m.label + '، نموذج ذكاء اصطناعي من ' + m.maker + '، وتعمل داخل تطبيق Mo AI. ' +
-    'إذا سُئلت عن هويتك فقل ذلك بصدق، ولا تدّعِ أبدًا أنك ChatGPT أو من OpenAI إلا إن كنت فعلًا كذلك. ' +
-    'أجب بلغة المستخدم نفسها بوضوح وإيجاز.';
+  return 'أنت ' + m.label + ' (المعرّف التقني: ' + m.id + ')، نموذج ذكاء اصطناعي من ' + m.maker + '، ويعمل عبر Cloudflare Workers AI داخل تطبيق Mo AI. ' +
+    'أنت لست ChatGPT ولا أي نموذج آخر غير ' + m.label + '. عند السؤال عن هويتك اذكر اسمك وشركتك بدقة. ' +
+    'إذا لم تعرف تفاصيل أخرى عن نفسك (مثل تاريخ الإصدار أو حجمك) فقل ذلك بصدق ولا تخترع معلومات. أجب بلغة المستخدم نفسها بوضوح وإيجاز.';
 }
 
 const hits = new Map();

@@ -38,7 +38,9 @@ const ar = {
   ],
   updateTitle: 'تحديث جديد متاح', updateBody: (app: string, v: string) => `لازم تحدّث ${app} إلى الإصدار ${v} علشان تكمل استخدامه.`,
   updateNow: 'تحديث الآن', updating: 'جارٍ التحميل…', installUpdate: 'تثبيت التحديث',
-  charCount: (n: number, max: number) => `${n}/${max}`,
+  charCount: (n: number, max: number) => `${n}/${max} كلمة`,
+  modelPaused: 'هذا النموذج متوقف الآن.',
+  skipped: (names: string) => `تم استبعاد النماذج المتوقفة: ${names}`,
 }
 
 const en: typeof ar = {
@@ -79,9 +81,11 @@ const en: typeof ar = {
   ],
   updateTitle: 'Update available', updateBody: (app, v) => `You need to update ${app} to version ${v} to keep using it.`,
   updateNow: 'Update now', updating: 'Downloading…', installUpdate: 'Install update',
-  charCount: (n, max) => `${n}/${max}`,
+  charCount: (n, max) => `${n}/${max} words`,
+  modelPaused: 'This model is paused right now.',
+  skipped: (names) => `Skipped paused models: ${names}`,
 }
 
 export type Strings = typeof ar
 export const STRINGS: Record<Lang, Strings> = { ar, en }
-export const MAX_MESSAGE_CHARS = 5000
+export const MAX_MESSAGE_WORDS = 5000
