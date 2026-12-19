@@ -53,7 +53,9 @@ export function loadConversations(): Conversation[] {
 export function saveConversations(list: Conversation[]): void {
   const pinned = list.filter(c => c.pinned)
   const rest = list.filter(c => !c.pinned).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, Math.max(0, MAX_CONVS - pinned.length))
-  const kept = [...pinned, ...rest].map(c => ({ ...c, turns: c.turns.slice(-MAX_TURNS) }))
+  // Pictures are kept in memory only: data URLs would fill the browser storage quickly.
+  const lean = (t: Conversation['turns'][number]) => ({ ...t, images: undefined, answer: { ...t.answer, image: undefined } })
+  const kept = [...pinned, ...rest].map(c => ({ ...c, turns: c.turns.slice(-MAX_TURNS).map(lean) }))
   if (write(K_CONVS, kept)) return
   // Storage full: keep the conversations but drop the per-model drafts.
   write(K_CONVS, kept.map(c => ({ ...c, turns: c.turns.map(t => ({ ...t, drafts: {} })) })))

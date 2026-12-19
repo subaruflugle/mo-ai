@@ -39,7 +39,14 @@ const ar = {
   updateTitle: 'تحديث جديد متاح', updateBody: (app: string, v: string) => `لازم تحدّث ${app} إلى الإصدار ${v} علشان تكمل استخدامه.`,
   updateNow: 'تحديث الآن', updating: 'جارٍ التحميل…', installUpdate: 'تثبيت التحديث',
   charCount: (n: number, max: number) => `${n}/${max} كلمة`,
-  modelPaused: 'هذا النموذج متوقف الآن.', stop: 'إيقاف', stopped: 'تم إيقاف التوليد.', copyCode: 'نسخ الكود',
+  modelPaused: 'هذا النموذج متوقف الآن.',
+  attach: 'إرفاق صورة', imageMode: 'إنشاء صورة', imageModeOn: 'وضع إنشاء الصور مفعّل: اكتب وصف الصورة.', imagePlaceholder: 'صف الصورة التي تريدها…',
+  mic: 'تسجيل صوتي', micCancel: 'إلغاء', micDone: 'تحويل لنص', recording: 'جارٍ التسجيل…', transcribing: 'جارٍ تحويل الصوت…',
+  micDenied: 'لا يوجد إذن للميكروفون. فعّله من إعدادات التطبيق.', micFailed: 'تعذّر تحويل الصوت إلى نص.', removeImage: 'إزالة الصورة',
+  needVision: 'الصور تعمل مع Gemma 4 وMistral Small 3.1 وLlama 4 Scout فقط. اختر أحدها من قائمة النماذج.',
+  noVisionSkipped: (n: string) => `تم تخطي نماذج لا تدعم الصور: ${n}`, imageLeft: (n: number, m: number) => `متبقي ${n}/${m} صورة اليوم`,
+  generating: 'جارٍ إنشاء الصورة…', download: 'حفظ الصورة', imageNote: 'الفيديو غير متاح حاليًا على الخدمة المجانية.',
+   stop: 'إيقاف', stopped: 'تم إيقاف التوليد.', copyCode: 'نسخ الكود',
   skipped: (names: string) => `تم استبعاد النماذج المتوقفة: ${names}`,
 }
 
@@ -82,7 +89,14 @@ const en: typeof ar = {
   updateTitle: 'Update available', updateBody: (app, v) => `You need to update ${app} to version ${v} to keep using it.`,
   updateNow: 'Update now', updating: 'Downloading…', installUpdate: 'Install update',
   charCount: (n, max) => `${n}/${max} words`,
-  modelPaused: 'This model is paused right now.', stop: 'Stop', stopped: 'Generation stopped.', copyCode: 'Copy code',
+  modelPaused: 'This model is paused right now.',
+  attach: 'Attach image', imageMode: 'Create image', imageModeOn: 'Image mode on: describe the picture you want.', imagePlaceholder: 'Describe the image you want…',
+  mic: 'Voice input', micCancel: 'Cancel', micDone: 'Transcribe', recording: 'Recording…', transcribing: 'Transcribing…',
+  micDenied: 'Microphone permission is off. Enable it in the app settings.', micFailed: "Couldn't transcribe the audio.", removeImage: 'Remove image',
+  needVision: 'Images work with Gemma 4, Mistral Small 3.1 and Llama 4 Scout only. Pick one in the model list.',
+  noVisionSkipped: (n) => `Skipped models without image support: ${n}`, imageLeft: (n, m) => `${n}/${m} images left today`,
+  generating: 'Creating the image…', download: 'Save image', imageNote: 'Video is not available on the free service yet.',
+   stop: 'Stop', stopped: 'Generation stopped.', copyCode: 'Copy code',
   skipped: (names) => `Skipped paused models: ${names}`,
 }
 

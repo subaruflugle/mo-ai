@@ -213,4 +213,44 @@ describe('MultiChatApp', () => {
     await mount()
     expect(text()).toContain('رسالة محفوظة')
   })
+
+  it('creates a picture in image mode through /api/image', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url)
+      urls.push(u)
+      if (u.endsWith('/api/models')) return new Response(JSON.stringify({ models: MODELS, dailyLimit: 100 }), { status: 200 })
+      if (u.includes('/api/usage')) return new Response(JSON.stringify({ limit: 100, used: {} }), { status: 200 })
+      if (u.endsWith('/api/image')) {
+        expect(JSON.parse(String(init?.body)).prompt).toBe('تفاحة وحمامة')
+        return new Response(JSON.stringify({ image: 'data:image/jpeg;base64,AAAA' }), { status: 200 })
+      }
+      return new Response('{}', { status: 500 })
+    }))
+    await mount()
+    await click(labelBtn('إنشاء صورة'))
+    await type('تفاحة وحمامة')
+    await click(sendBtn())
+    await flush(); await flush()
+    expect(urls.some(u => u.endsWith('/api/image'))).toBe(true)
+    expect(urls.some(u => u.endsWith('/api/chat'))).toBe(false)
+    expect(container.querySelector('img.mc-genimg')?.getAttribute('src')).toBe('data:image/jpeg;base64,AAAA')
+  })
+
+  it('shows a stop button while generating and stops cleanly', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const u = String(url)
+      if (u.endsWith('/api/models')) return Promise.resolve(new Response(JSON.stringify({ models: MODELS, dailyLimit: 100 }), { status: 200 }))
+      if (u.includes('/api/usage')) return Promise.resolve(new Response(JSON.stringify({ limit: 100, used: {} }), { status: 200 }))
+      return new Promise((_, reject) => { init?.signal?.addEventListener('abort', () => reject(new DOMException('x', 'AbortError'))) })
+    }))
+    await mount()
+    await type('سؤال طويل')
+    await click(sendBtn())
+    const stop = labelBtn('إيقاف')
+    expect(stop).toBeTruthy()
+    await click(stop)
+    expect(text()).toContain('تم إيقاف التوليد')
+    expect(labelBtn('إيقاف')).toBeFalsy()
+  })
 })

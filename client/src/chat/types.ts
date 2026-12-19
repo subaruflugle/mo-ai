@@ -1,5 +1,5 @@
-export interface ModelInfo { id: string; label: string; maker: string; desc?: string }
-export type Msg = { role: 'user' | 'assistant'; content: string }
+export interface ModelInfo { id: string; label: string; maker: string; desc?: string; vision?: boolean }
+export type Msg = { role: 'user' | 'assistant'; content: string; images?: string[] }
 
 export interface Draft {
   status: 'loading' | 'done' | 'error'
@@ -19,6 +19,8 @@ export interface Answer {
   mergedBy?: string
   /** models whose drafts were available */
   by?: string[]
+  /** generated picture (data URL); not persisted */
+  image?: string
 }
 
 export interface Turn {
@@ -27,6 +29,10 @@ export interface Turn {
   models: string[]
   drafts: Record<string, Draft>
   answer: Answer
+  /** attached pictures (data URLs); not persisted */
+  images?: string[]
+  /** 'image' = the user asked to generate a picture */
+  kind?: 'image'
 }
 
 export interface Conversation {

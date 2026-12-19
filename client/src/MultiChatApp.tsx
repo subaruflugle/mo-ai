@@ -16,7 +16,7 @@ import {
 import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
 import {
   IconArrowUp, IconAsk, IconBulb, IconChat, IconCheck, IconClose, IconCode, IconCopy, IconEdit, IconFolder, IconGear,
-  IconMenu, IconPin, IconPlus, IconRefresh, IconSearch, IconShare, IconStop, IconTrash, IconWrite,
+  IconDownload, IconImage, IconMenu, IconMic, IconPin, IconPlus, IconSparkle, IconRefresh, IconSearch, IconShare, IconStop, IconTrash, IconWrite,
 } from './chat/icons'
 import './multichat.css'
 
@@ -27,6 +27,33 @@ const API_URL = ((import.meta.env.VITE_CHAT_API_URL as string | undefined) ?? ''
 
 // Wrapper so event handlers read the clock outside of render.
 const nowMs = () => Date.now()
+
+// Shrinks a picked photo to a JPEG data URL small enough to send (max 1024px side).
+async function readImage(file: File): Promise<string> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image()
+      el.onload = () => resolve(el)
+      el.onerror = () => reject(new Error('image'))
+      el.src = url
+    })
+    const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+    canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/jpeg', 0.8)
+  } finally { URL.revokeObjectURL(url) }
+}
+const blobToBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const fr = new FileReader()
+  fr.onload = () => resolve(String(fr.result).split(',')[1] ?? '')
+  fr.onerror = () => reject(new Error('read'))
+  fr.readAsDataURL(blob)
+})
+const MAX_ATTACH = 4
+const MAX_REC_SECONDS = 120
 
 const SUGGEST_ICONS = [IconWrite, IconCode, IconBulb, IconAsk]
 
@@ -66,6 +93,15 @@ export default function MultiChatApp() {
   const [themePref, setThemePref] = useState<ThemePref>(() => loadTheme())
   const [sysDark, setSysDark] = useState(() => systemDark())
   const [notice, setNotice] = useState('')
+  const [attachments, setAttachments] = useState<string[]>([])
+  const [imageMode, setImageMode] = useState(false)
+  const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
+  const [recSecs, setRecSecs] = useState(0)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const recorder = useRef<MediaRecorder | null>(null)
+  const recChunks = useRef<Blob[]>([])
+  const recTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
+  const recDiscard = useRef(false)
   const uid = useMemo(() => getUid(), [])
   const t = STRINGS[lang]
   const copyRef = useRef<(text: string, message?: string) => void>(() => {})
@@ -214,9 +250,39 @@ export default function MultiChatApp() {
     }
   }
 
+  async function callImage(promptText: string): Promise<{ ok: true; image: string } | { ok: false; error: string; code?: string; retryAt?: number }> {
+    const controller = new AbortController()
+    aborters.current.add(controller)
+    try {
+      const res = await fetch(`${API_URL}/api/image`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid, prompt: promptText }), signal: controller.signal,
+      })
+      const data = await res.json().catch(() => ({})) as { image?: string; error?: string; code?: string; retryAfter?: number }
+      if (!res.ok || !data.image) {
+        const wait = Number(data.retryAfter ?? res.headers.get('Retry-After')) || 0
+        return { ok: false, error: data.error || '—', code: data.code, retryAt: wait > 0 ? nowMs() + wait * 1000 : undefined }
+      }
+      return { ok: true, image: data.image }
+    } catch (error) {
+      if (controller.signal.aborted) return { ok: false, error: '—', code: 'aborted' }
+      return { ok: false, error: error instanceof TypeError ? 'No connection' : (error instanceof Error ? error.message : 'Error') }
+    } finally {
+      aborters.current.delete(controller)
+    }
+  }
+
   async function runTurn(convId: string, turn: Turn, history: Msg[]) {
-    const question: Msg = { role: 'user', content: turn.prompt }
+    const question: Msg = { role: 'user', content: turn.prompt, ...(turn.images?.length ? { images: turn.images } : {}) }
     const targets = turn.models
+
+    if (turn.kind === 'image') {
+      setAnswer(convId, turn.id, { status: 'loading', phase: 'drafting' })
+      const r = await callImage(turn.prompt)
+      if (r.ok) setAnswer(convId, turn.id, { status: 'done', image: r.image, text: '' })
+      else if (r.code !== 'aborted') setAnswer(convId, turn.id, { status: 'error', error: r.error, retryAt: r.retryAt })
+      return
+    }
 
     if (targets.length === 1) {
       const id = targets[0]
@@ -264,13 +330,13 @@ export default function MultiChatApp() {
     setAnswer(convId, turn.id, { status: 'done', text: best.r.text, by: [best.id] })
   }
 
-  function startTurn(convId: string, text: string, targets: string[], existing?: Turn) {
+  function startTurn(convId: string, text: string, targets: string[], existing?: Turn, extra?: Pick<Turn, 'images' | 'kind'>) {
     const conv = convsRef.current.find(c => c.id === convId)
     const before = existing ? (conv?.turns ?? []).slice(0, (conv?.turns ?? []).findIndex(x => x.id === existing.id)) : (conv?.turns ?? [])
     const history = historyMessages(before)
     const turn: Turn = existing
       ? { ...existing, models: targets, drafts: {}, answer: { status: 'loading', phase: 'drafting' } }
-      : { id: randomId(), prompt: text, models: targets, drafts: {}, answer: { status: 'loading', phase: 'drafting' } }
+      : { id: randomId(), prompt: text, models: targets, drafts: {}, answer: { status: 'loading', phase: 'drafting' }, ...extra }
     patchConv(convId, c => ({
       ...c,
       updatedAt: nowMs(),
@@ -282,10 +348,20 @@ export default function MultiChatApp() {
   function send(event?: FormEvent, override?: string) {
     event?.preventDefault()
     const text = clampWords((override ?? prompt).trim(), MAX_MESSAGE_WORDS)
-    const targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
-    if (!text || targets.length === 0 || busy) return
-    const skipped = selected.filter(id => !targets.includes(id))
-    if (skipped.length) flash(t.skipped(skipped.map(labelOf).join(', ')))
+    const images = override === undefined ? attachments : []
+    const isImage = imageMode && override === undefined
+    let targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
+    if (isImage) targets = targets.slice(0, 1)
+    if (!text || (targets.length === 0 && !isImage) || busy) return
+    if (images.length && !isImage) {
+      const seeing = targets.filter(id => models.find(m => m.id === id)?.vision)
+      if (seeing.length === 0) { flash(t.needVision); return }
+      const blind = targets.filter(id => !seeing.includes(id))
+      if (blind.length) flash(t.noVisionSkipped(blind.map(labelOf).join(', ')))
+      targets = seeing
+    }
+    const skipped = selected.filter(id => !targets.includes(id) && !(images.length && !isImage))
+    if (skipped.length && !isImage) flash(t.skipped(skipped.map(labelOf).join(', ')))
     let convId = currentId
     if (!convId || !convsRef.current.some(c => c.id === convId)) {
       convId = randomId()
@@ -298,15 +374,18 @@ export default function MultiChatApp() {
       setCurrentId(convId)
     }
     setPendingProject(null)
-    if (override === undefined) setPrompt('')
-    startTurn(convId, text, targets)
+    if (override === undefined) { setPrompt(''); setAttachments([]) }
+    startTurn(convId, text, targets, undefined, {
+      ...(images.length && !isImage ? { images } : {}),
+      ...(isImage ? { kind: 'image' as const } : {}),
+    })
   }
 
   function retry(turn: Turn) {
     if (!current || busy) return
     // Never swap in a different model: retry only with the models this turn was asked of.
-    const use = turn.models.filter(usable)
-    if (use.length === 0) { flash(t.modelPaused); return }
+    const use = turn.kind === 'image' ? turn.models : turn.models.filter(usable)
+    if (use.length === 0 && turn.kind !== 'image') { flash(t.modelPaused); return }
     startTurn(current.id, turn.prompt, use, turn)
   }
 
@@ -367,6 +446,67 @@ export default function MultiChatApp() {
     }
     await copyText(text, t.copiedShare)
   }
+
+  async function addFiles(list: FileList | null) {
+    if (!list?.length) return
+    const room = MAX_ATTACH - attachments.length
+    const picked = [...list].filter(f => f.type.startsWith('image/')).slice(0, Math.max(0, room))
+    try {
+      const urls = await Promise.all(picked.map(readImage))
+      setAttachments(prev => [...prev, ...urls].slice(0, MAX_ATTACH))
+    } catch { flash(t.copyFailed) }
+    if (fileRef.current) fileRef.current.value = ''
+  }
+
+  function endRecording() {
+    clearInterval(recTimer.current)
+    recTimer.current = undefined
+  }
+  async function startRecording() {
+    if (rec !== 'idle' || busy) return
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mr = new MediaRecorder(stream, { audioBitsPerSecond: 32000 })
+      recChunks.current = []
+      recDiscard.current = false
+      mr.ondataavailable = e => { if (e.data.size) recChunks.current.push(e.data) }
+      mr.onstop = () => {
+        stream.getTracks().forEach(tr => tr.stop())
+        endRecording()
+        if (recDiscard.current) { setRec('idle'); return }
+        void transcribe(new Blob(recChunks.current, { type: mr.mimeType || 'audio/webm' }))
+      }
+      recorder.current = mr
+      mr.start()
+      setRecSecs(0)
+      setRec('recording')
+      recTimer.current = setInterval(() => {
+        setRecSecs(x => {
+          if (x + 1 >= MAX_REC_SECONDS) recorder.current?.stop()
+          return x + 1
+        })
+      }, 1000)
+    } catch { flash(t.micDenied) }
+  }
+  function stopRecording(discard: boolean) {
+    recDiscard.current = discard
+    if (recorder.current?.state === 'recording') recorder.current.stop()
+    else { endRecording(); setRec('idle') }
+  }
+  async function transcribe(blob: Blob) {
+    setRec('transcribing')
+    try {
+      const audio = await blobToBase64(blob)
+      const res = await fetch(`${API_URL}/api/transcribe`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, audio, lang }),
+      })
+      const data = await res.json().catch(() => ({})) as { text?: string; error?: string }
+      if (!res.ok || !data.text) { flash(data.error || t.micFailed); return }
+      setPrompt(prev => clampWords(prev ? `${prev} ${data.text}` : data.text!, MAX_MESSAGE_WORDS))
+      taRef.current?.focus()
+    } catch { flash(t.micFailed) } finally { setRec('idle') }
+  }
+  useEffect(() => () => { clearInterval(recTimer.current); recorder.current?.stream.getTracks().forEach(tr => tr.stop()) }, [])
 
   const wordCount = countWords(prompt)
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
@@ -447,11 +587,14 @@ export default function MultiChatApp() {
             const drafts = Object.entries(turn.drafts)
             return (
               <article key={turn.id} className="mc-turn">
-                <div className="mc-user">{turn.prompt}</div>
+                <div className="mc-user">
+                  {turn.images?.length ? <div className="mc-user-imgs">{turn.images.map((u, i) => <img key={i} src={u} alt="" />)}</div> : null}
+                  {turn.prompt}
+                </div>
                 <div className="mc-assistant">
                   <div className="mc-by">
                     <img src={logo} alt="" /><b>{APP_NAME}</b><span>·</span>
-                    <em dir="ltr">{(a.status === 'done' && a.by?.length ? a.by : turn.models).map(labelOf).join(' + ')}</em>
+                    <em dir="ltr">{turn.kind === 'image' ? 'FLUX.1 schnell' : (a.status === 'done' && a.by?.length ? a.by : turn.models).map(labelOf).join(' + ')}</em>
                   </div>
                   {a.status === 'loading' && (
                     <div className="mc-loading" role="status">
@@ -472,11 +615,15 @@ export default function MultiChatApp() {
                   )}
                   {a.status === 'done' && (
                     <>
-                      <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>
+                      {a.image
+                        ? <img className="mc-genimg" src={a.image} alt={turn.prompt} />
+                        : <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>}
                       <div className="mc-actions">
-                        <button type="button" onClick={() => void copyText(a.text ?? '')}><IconCopy />{t.copy}</button>
+                        {a.image
+                          ? <a className="mc-act" href={a.image} download={`${APP_NAME}-${turn.id}.jpg`}><IconDownload />{t.download}</a>
+                          : <button type="button" onClick={() => void copyText(a.text ?? '')}><IconCopy />{t.copy}</button>}
                         <button type="button" onClick={() => retry(turn)} disabled={busy}><IconRefresh />{t.regenerate}</button>
-                        <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>
+                        {!a.image && <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>}
                       </div>
                     </>
                   )}
@@ -536,20 +683,46 @@ export default function MultiChatApp() {
 
       {view.kind === 'chat' && (
         <form className="mc-composer" onSubmit={send}>
-          <textarea
-            ref={taRef}
-            value={prompt}
-            onChange={e => setPrompt(clampWords(e.target.value, MAX_MESSAGE_WORDS))}
-            placeholder={activeSelected.length ? t.placeholder : t.pickModelFirst}
-            rows={1}
-            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
-          />
+          {attachments.length > 0 && (
+            <div className="mc-thumbs">
+              {attachments.map((u, i) => (
+                <span key={u.slice(-40) + i} className="mc-thumb">
+                  <img src={u} alt="" />
+                  <button type="button" aria-label={t.removeImage} onClick={() => setAttachments(prev => prev.filter((_, j) => j !== i))}><IconClose /></button>
+                </span>
+              ))}
+            </div>
+          )}
+          {rec === 'idle' ? (
+            <textarea
+              ref={taRef}
+              value={prompt}
+              onChange={e => setPrompt(clampWords(e.target.value, MAX_MESSAGE_WORDS))}
+              placeholder={imageMode ? t.imagePlaceholder : activeSelected.length ? t.placeholder : t.pickModelFirst}
+              rows={1}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
+            />
+          ) : (
+            <div className="mc-recbar" role="status">
+              <i className="mc-recdot" />
+              <span>{rec === 'recording' ? t.recording : t.transcribing}</span>
+              {rec === 'recording' && <b dir="ltr">{String(Math.floor(recSecs / 60)).padStart(2, '0')}:{String(recSecs % 60).padStart(2, '0')}</b>}
+              {rec === 'recording' && <span className="mc-wave"><i /><i /><i /><i /></span>}
+              {rec === 'recording' && <button type="button" className="mc-link" onClick={() => stopRecording(true)}>{t.micCancel}</button>}
+              {rec === 'recording' && <button type="button" className="mc-btn primary" onClick={() => stopRecording(false)}>{t.micDone}</button>}
+            </div>
+          )}
           <div className="mc-composer-row">
+            <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={e => void addFiles(e.target.files)} />
+            <button type="button" className="mc-tool" aria-label={t.attach} disabled={attachments.length >= MAX_ATTACH || imageMode} onClick={() => fileRef.current?.click()}><IconImage /></button>
+            <button type="button" className={`mc-tool${imageMode ? ' on' : ''}`} aria-label={t.imageMode} aria-pressed={imageMode}
+              onClick={() => { setImageMode(v => !v); if (!imageMode) { setAttachments([]); flash(t.imageModeOn) } }}><IconSparkle /></button>
             <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog"><span dir="auto">{chipLabel}</span> <i>▾</i></button>
             {wordCount > MAX_MESSAGE_WORDS - 1000 && <span className="mc-count">{t.charCount(wordCount, MAX_MESSAGE_WORDS)}</span>}
+            <button type="button" className={`mc-tool${rec !== 'idle' ? ' rec' : ''}`} aria-label={t.mic} disabled={rec === 'transcribing' || busy} onClick={() => (rec === 'recording' ? stopRecording(false) : void startRecording())}><IconMic /></button>
             {busy
               ? <button type="button" className="mc-send stop" aria-label={t.stop} onClick={stopAll}><IconStop /></button>
-              : <button type="submit" className="mc-send" disabled={!prompt.trim() || activeSelected.length === 0} aria-label={t.send}><IconArrowUp /></button>}
+              : <button type="submit" className="mc-send" disabled={!prompt.trim() || (activeSelected.length === 0 && !imageMode) || rec !== 'idle'} aria-label={t.send}><IconArrowUp /></button>}
           </div>
         </form>
       )}

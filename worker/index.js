@@ -6,13 +6,13 @@
 // The client sends one request per model, so answers (and merges) show up as soon as they are ready.
 
 const MODELS = [
-  { id: '@cf/google/gemma-4-26b-a4b-it', label: 'Gemma 4', maker: 'Google', desc: 'متعدد اللغات ومتوازن في أغلب المهام' },
+  { id: '@cf/google/gemma-4-26b-a4b-it', label: 'Gemma 4', vision: true, maker: 'Google', desc: 'متعدد اللغات ومتوازن في أغلب المهام' },
   { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B', maker: 'Meta', desc: 'قوي وسريع في المحادثة العامة' },
   { id: '@cf/qwen/qwen3.8-27b', label: 'Qwen 3.8', maker: 'Alibaba', desc: 'جيد في الاستدلال والبرمجة' },
-  { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', label: 'Mistral Small 3.1', maker: 'Mistral', desc: 'خفيف وسريع للمهام اليومية' },
+  { id: '@cf/mistralai/mistral-small-3.1-24b-instruct', label: 'Mistral Small 3.1', vision: true, maker: 'Mistral', desc: 'خفيف وسريع للمهام اليومية' },
   { id: '@cf/openai/gpt-oss-120b', label: 'GPT-OSS 120B', maker: 'OpenAI', desc: 'الأكبر حجمًا، للأسئلة المعقدة' },
   { id: '@cf/zai-org/glm-4.7-flash', label: 'GLM 4.7 Flash', maker: 'Z.ai', desc: 'سريع ومتعدد اللغات' },
-  { id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout', maker: 'Meta', desc: 'سريع ويتحمل محادثات طويلة' },
+  { id: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout', vision: true, maker: 'Meta', desc: 'سريع ويتحمل محادثات طويلة' },
 ];
 
 // Reasoning models spend the whole token budget "thinking" and return nothing; turn that off.
@@ -23,6 +23,15 @@ const EXTRA = {
   '@cf/zai-org/glm-4.7-flash': NO_THINK,
   '@cf/openai/gpt-oss-120b': { reasoning: { effort: 'low' } },
 };
+
+const STT_MODEL = '@cf/openai/whisper-large-v3-turbo';
+const IMG_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+const PROMPT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+const STT_LIMIT = 60;            // voice transcriptions per user per day
+const IMG_LIMIT = 20;            // generated images per user per day
+const MAX_AUDIO_B64 = 4000000;   // about 3 MB of audio
+const MAX_IMAGES = 4;
+const MAX_IMAGE_CHARS = 2500000; // per attached picture (data URL)
 
 const DAILY_LIMIT = 100;         // messages per user per model per UTC day
 const IP_DAILY_LIMIT = 3000;     // anti-abuse ceiling per network address per day (shared mobile networks)
@@ -127,7 +136,7 @@ async function handleUsage(url, env) {
   const rows = await env.DB.prepare('SELECT model, count FROM usage WHERE uid = ?1 AND day = ?2').bind(uid, today()).all();
   const used = {};
   for (const r of rows.results || []) used[r.model] = r.count;
-  return json({ limit: DAILY_LIMIT, used: used, resetsIn: secondsUntilUtcMidnight() });
+  return json({ limit: DAILY_LIMIT, extra: { image: IMG_LIMIT, stt: STT_LIMIT }, used: used, resetsIn: secondsUntilUtcMidnight() });
 }
 
 async function handleChat(request, env, ctx) {
@@ -152,7 +161,17 @@ async function handleChat(request, env, ctx) {
       return json({ error: 'صيغة الرسائل غير صالحة.' }, 400);
     }
     total += raw.content.length;
-    messages.push({ role: raw.role, content: raw.content });
+    if (raw.role === 'user' && Array.isArray(raw.images) && raw.images.length) {
+      if (!model.vision) return json({ error: 'هذا النموذج لا يدعم الصور.', code: 'novision' }, 400);
+      const imgs = raw.images.slice(0, MAX_IMAGES);
+      for (const u of imgs) {
+        if (typeof u !== 'string' || !/^data:image\/(png|jpe?g|webp);base64,/.test(u) || u.length > MAX_IMAGE_CHARS) return json({ error: 'صورة غير صالحة أو كبيرة.' }, 400);
+        total += 1000;
+      }
+      messages.push({ role: 'user', content: [{ type: 'text', text: raw.content }].concat(imgs.map(function (u) { return { type: 'image_url', image_url: { url: u } }; })) });
+    } else {
+      messages.push({ role: raw.role, content: raw.content });
+    }
   }
   if (total > MAX_CHARS) return json({ error: 'المحادثة طويلة جدًا. ابدأ محادثة جديدة.' }, 413);
 
@@ -191,6 +210,79 @@ async function handleChat(request, env, ctx) {
   }
 }
 
+// Shared guard for the extra endpoints: rate limit, uid check, per-user daily count (refunded on failure).
+async function guard(request, env, kind, limit) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const wait = waitSeconds(ip);
+  if (wait) return { res: json({ error: 'طلبات كثيرة خلال دقيقة.', code: 'rate', retryAfter: wait }, 429, wait) };
+  let body;
+  try { body = await request.json(); } catch (e) { return { res: json({ error: 'تعذّر قراءة الطلب.' }, 400) }; }
+  if (typeof body.uid !== 'string' || !UID_RE.test(body.uid)) return { res: json({ error: 'معرّف المستخدم غير صالح.' }, 400) };
+  return { body: body, ip: ip, kind: kind, limit: limit };
+}
+async function takeQuota(env, g, ctx) {
+  const ipKey = 'ip:' + (await sha(g.ip));
+  if ((await consume(env, ipKey, '*', IP_DAILY_LIMIT)) === null) {
+    return { res: json({ error: 'تم تجاوز الحد اليومي لهذه الشبكة.', code: 'limit', retryAfter: secondsUntilUtcMidnight() }, 429, secondsUntilUtcMidnight()) };
+  }
+  const count = await consume(env, g.body.uid, g.kind, g.limit);
+  if (count === null) {
+    await refund(env, ipKey, '*');
+    const retry = secondsUntilUtcMidnight();
+    return { res: json({ error: 'وصلت للحد اليومي (' + g.limit + ').', code: 'limit', retryAfter: retry, remaining: 0, limit: g.limit }, 429, retry) };
+  }
+  return { count: count, ipKey: ipKey };
+}
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise(function (_, reject) { setTimeout(function () { reject(new Error('timeout')); }, ms); })]);
+}
+
+async function handleTranscribe(request, env, ctx) {
+  const g = await guard(request, env, '@stt', STT_LIMIT);
+  if (g.res) return g.res;
+  const audio = g.body.audio;
+  if (typeof audio !== 'string' || audio.length < 100 || audio.length > MAX_AUDIO_B64) return json({ error: 'تسجيل غير صالح أو طويل جدًا.' }, 400);
+  const q = await takeQuota(env, g, ctx);
+  if (q.res) return q.res;
+  try {
+    const out = await withTimeout(env.AI.run(STT_MODEL, { audio: audio, language: g.body.lang === 'en' ? 'en' : 'ar' }), 60000);
+    const text = (out && typeof out.text === 'string' ? out.text : '').trim();
+    if (!text) throw new Error('empty');
+    return json({ text: text, remaining: STT_LIMIT - q.count, limit: STT_LIMIT });
+  } catch (e) {
+    await refund(env, g.body.uid, g.kind); await refund(env, q.ipKey, '*');
+    return json({ error: 'تعذّر تحويل الصوت إلى نص. حاول مرة أخرى.', code: 'error' }, 502);
+  }
+}
+
+async function handleImage(request, env, ctx) {
+  const g = await guard(request, env, '@image', IMG_LIMIT);
+  if (g.res) return g.res;
+  const prompt = typeof g.body.prompt === 'string' ? g.body.prompt.trim() : '';
+  if (!prompt || prompt.length > 2000) return json({ error: 'اكتب وصفًا للصورة (حتى 2000 حرف).' }, 400);
+  const q = await takeQuota(env, g, ctx);
+  if (q.res) return q.res;
+  try {
+    // The image model understands English best: have a text model turn the request into a good English prompt.
+    let english = prompt;
+    try {
+      const t = await withTimeout(env.AI.run(PROMPT_MODEL, { max_tokens: 200, messages: [
+        { role: 'system', content: 'Rewrite the user request as one detailed English image-generation prompt (max 60 words). Output only the prompt.' },
+        { role: 'user', content: prompt },
+      ] }), 20000);
+      const e = extractText(t);
+      if (e) english = e.slice(0, 600);
+    } catch (e) { /* use the original text */ }
+    const out = await withTimeout(env.AI.run(IMG_MODEL, { prompt: english, steps: 4 }), 60000);
+    const image = out && out.image;
+    if (!image) throw new Error('empty');
+    return json({ image: 'data:image/jpeg;base64,' + image, prompt: english, remaining: IMG_LIMIT - q.count, limit: IMG_LIMIT });
+  } catch (e) {
+    await refund(env, g.body.uid, g.kind); await refund(env, q.ipKey, '*');
+    return json({ error: 'تعذّر إنشاء الصورة الآن. حاول لاحقًا.', code: 'error' }, 502);
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -199,6 +291,8 @@ export default {
       if (url.pathname === '/api/models' && request.method === 'GET') return json({ models: MODELS, dailyLimit: DAILY_LIMIT });
       if (url.pathname === '/api/usage' && request.method === 'GET') return await handleUsage(url, env);
       if (url.pathname === '/api/chat' && request.method === 'POST') return await handleChat(request, env, ctx);
+      if (url.pathname === '/api/transcribe' && request.method === 'POST') return await handleTranscribe(request, env, ctx);
+      if (url.pathname === '/api/image' && request.method === 'POST') return await handleImage(request, env, ctx);
       if (url.pathname === '/') return new Response('ok', { headers: CORS });
     } catch (e) {
       return json({ error: 'خطأ في الخدمة. حاول لاحقًا.', code: 'error', retryAfter: 0 }, 500);
