@@ -19,8 +19,8 @@ export interface Answer {
   mergedBy?: string
   /** models whose drafts were available */
   by?: string[]
-  /** generated picture (data URL); not persisted */
-  image?: string
+  /** generated pictures, one per image model (data URLs); not persisted */
+  images?: { id: string; src: string }[]
 }
 
 export interface Turn {

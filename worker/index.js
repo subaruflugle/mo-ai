@@ -25,7 +25,15 @@ const EXTRA = {
 };
 
 const STT_MODEL = '@cf/openai/whisper-large-v3-turbo';
-const IMG_MODEL = '@cf/black-forest-labs/flux-1-schnell';
+// Text-to-image models. kind: how the model expects its input ('multipart' = FLUX.2 form upload).
+const IMAGE_MODELS = [
+  { id: '@cf/black-forest-labs/flux-1-schnell', label: 'FLUX.1 schnell', maker: 'Black Forest Labs', desc: 'الأسرع، مناسب للتجارب', kind: 'json' },
+  { id: '@cf/black-forest-labs/flux-2-klein-4b', label: 'FLUX.2 Klein 4B', maker: 'Black Forest Labs', desc: 'سريع وبجودة أعلى', kind: 'multipart' },
+  { id: '@cf/black-forest-labs/flux-2-klein-9b', label: 'FLUX.2 Klein 9B', maker: 'Black Forest Labs', desc: 'أدق في التفاصيل', kind: 'multipart' },
+  { id: '@cf/black-forest-labs/flux-2-dev', label: 'FLUX.2 dev', maker: 'Black Forest Labs', desc: 'أعلى جودة، أبطأ', kind: 'multipart' },
+  { id: '@cf/leonardo/lucid-origin', label: 'Lucid Origin', maker: 'Leonardo', desc: 'ألوان حيّة وأسلوب فني', kind: 'json' },
+  { id: '@cf/leonardo/phoenix-1.0', label: 'Phoenix 1.0', maker: 'Leonardo', desc: 'يتبع الوصف ويكتب نصوصًا داخل الصورة', kind: 'json' },
+];
 const PROMPT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const STT_LIMIT = 60;            // voice transcriptions per user per day
 const IMG_LIMIT = 20;            // generated images per user per day
@@ -255,15 +263,47 @@ async function handleTranscribe(request, env, ctx) {
   }
 }
 
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// Runs one image model and returns a base64 string (models answer with JSON or with raw image bytes).
+async function generateImage(env, im, prompt) {
+  let out;
+  if (im.kind === 'multipart') {
+    const form = new FormData();
+    form.append('prompt', prompt);
+    form.append('width', '1024');
+    form.append('height', '1024');
+    const fr = new Response(form);
+    out = await env.AI.run(im.id, { multipart: { body: fr.body, contentType: fr.headers.get('content-type') } });
+  } else if (im.id === '@cf/black-forest-labs/flux-1-schnell') {
+    out = await env.AI.run(im.id, { prompt: prompt, steps: 4 });
+  } else {
+    out = await env.AI.run(im.id, { prompt: prompt, width: 1024, height: 1024 });
+  }
+  if (out && typeof out.image === 'string') return out.image;
+  if (typeof out === 'string') return out;
+  if (out && (out instanceof ArrayBuffer || ArrayBuffer.isView(out) || typeof out.getReader === 'function')) {
+    return toBase64(await new Response(out).arrayBuffer());
+  }
+  return '';
+}
+
 async function handleImage(request, env, ctx) {
   const g = await guard(request, env, '@image', IMG_LIMIT);
   if (g.res) return g.res;
+  const im = IMAGE_MODELS.find(function (m) { return m.id === (g.body.model || IMAGE_MODELS[0].id); });
+  if (!im) return json({ error: 'نموذج صور غير معروف.' }, 400);
   const prompt = typeof g.body.prompt === 'string' ? g.body.prompt.trim() : '';
   if (!prompt || prompt.length > 2000) return json({ error: 'اكتب وصفًا للصورة (حتى 2000 حرف).' }, 400);
   const q = await takeQuota(env, g, ctx);
   if (q.res) return q.res;
   try {
-    // The image model understands English best: have a text model turn the request into a good English prompt.
+    // The image models understand English best: have a text model turn the request into a good English prompt.
     let english = prompt;
     try {
       const t = await withTimeout(env.AI.run(PROMPT_MODEL, { max_tokens: 200, messages: [
@@ -273,13 +313,12 @@ async function handleImage(request, env, ctx) {
       const e = extractText(t);
       if (e) english = e.slice(0, 600);
     } catch (e) { /* use the original text */ }
-    const out = await withTimeout(env.AI.run(IMG_MODEL, { prompt: english, steps: 4 }), 60000);
-    const image = out && out.image;
+    const image = await withTimeout(generateImage(env, im, english), 90000);
     if (!image) throw new Error('empty');
-    return json({ image: 'data:image/jpeg;base64,' + image, prompt: english, remaining: IMG_LIMIT - q.count, limit: IMG_LIMIT });
+    return json({ model: im.id, image: 'data:image/jpeg;base64,' + image, prompt: english, remaining: IMG_LIMIT - q.count, limit: IMG_LIMIT });
   } catch (e) {
     await refund(env, g.body.uid, g.kind); await refund(env, q.ipKey, '*');
-    return json({ error: 'تعذّر إنشاء الصورة الآن. حاول لاحقًا.', code: 'error' }, 502);
+    return json({ error: 'تعذّر إنشاء الصورة بهذا النموذج الآن. جرّب نموذجًا آخر.', code: 'error' }, 502);
   }
 }
 
@@ -288,7 +327,7 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     const url = new URL(request.url);
     try {
-      if (url.pathname === '/api/models' && request.method === 'GET') return json({ models: MODELS, dailyLimit: DAILY_LIMIT });
+      if (url.pathname === '/api/models' && request.method === 'GET') return json({ models: MODELS, imageModels: IMAGE_MODELS.map(function (m) { return { id: m.id, label: m.label, maker: m.maker, desc: m.desc }; }), dailyLimit: DAILY_LIMIT, imageLimit: IMG_LIMIT });
       if (url.pathname === '/api/usage' && request.method === 'GET') return await handleUsage(url, env);
       if (url.pathname === '/api/chat' && request.method === 'POST') return await handleChat(request, env, ctx);
       if (url.pathname === '/api/transcribe' && request.method === 'POST') return await handleTranscribe(request, env, ctx);

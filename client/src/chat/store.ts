@@ -4,6 +4,7 @@ import type { Lang } from './i18n'
 const K_CONVS = 'mc_convs_v2'
 const K_CURRENT = 'mc_current_v2'
 const K_SELECTED = 'mc_selected_v1'
+const K_IMG_SELECTED = 'mc_imgmodels_v1'
 const K_BLOCKED = 'mc_blocked_v1'   // model id -> epoch ms when it should work again ('*' = every model)
 const K_UID = 'mc_uid_v1'
 const MAX_CONVS = 60
@@ -54,7 +55,7 @@ export function saveConversations(list: Conversation[]): void {
   const pinned = list.filter(c => c.pinned)
   const rest = list.filter(c => !c.pinned).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, Math.max(0, MAX_CONVS - pinned.length))
   // Pictures are kept in memory only: data URLs would fill the browser storage quickly.
-  const lean = (t: Conversation['turns'][number]) => ({ ...t, images: undefined, answer: { ...t.answer, image: undefined } })
+  const lean = (t: Conversation['turns'][number]) => ({ ...t, images: undefined, answer: { ...t.answer, images: undefined } })
   const kept = [...pinned, ...rest].map(c => ({ ...c, turns: c.turns.slice(-MAX_TURNS).map(lean) }))
   if (write(K_CONVS, kept)) return
   // Storage full: keep the conversations but drop the per-model drafts.
@@ -65,6 +66,8 @@ export const loadCurrent = () => read<string | null>(K_CURRENT, null)
 export const saveCurrent = (id: string | null) => { write(K_CURRENT, id) }
 export const loadSelected = () => read<string[]>(K_SELECTED, [])
 export const saveSelected = (ids: string[]) => { write(K_SELECTED, ids) }
+export const loadImageSelected = () => read<string[]>(K_IMG_SELECTED, [])
+export const saveImageSelected = (ids: string[]) => { write(K_IMG_SELECTED, ids) }
 export const loadBlocked = () => read<Record<string, number>>(K_BLOCKED, {})
 export const saveBlocked = (b: Record<string, number>) => { write(K_BLOCKED, b) }
 

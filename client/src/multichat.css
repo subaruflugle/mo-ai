@@ -253,3 +253,7 @@
 .mc-user-imgs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; } .mc-user-imgs img { width:144px; max-width:100%; border-radius:12px; }
 .mc-genimg { display:block; width:100%; max-width:420px; border-radius:16px; border:1px solid var(--line); }
 .mc-act { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; font-size:.8rem; color:var(--muted) !important; text-decoration:none; }
+
+.mc-genimgs { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+.mc-genimgs figure { margin:0; } .mc-genimgs .mc-genimg { max-width:none; }
+.mc-genimgs figcaption { margin-top:4px; font-size:.75rem; color:var(--muted); } .mc-genimgs figcaption a { color:var(--accent); }

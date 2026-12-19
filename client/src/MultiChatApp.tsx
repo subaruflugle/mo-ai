@@ -10,13 +10,13 @@ import { clampWords, clockTime, countWords, formatWait, historyMessages, mergePr
 import { MAX_MESSAGE_WORDS, STRINGS } from './chat/i18n'
 import type { Lang } from './chat/i18n'
 import {
-  getUid, loadBlocked, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
+  getUid, loadBlocked, loadImageSelected, saveImageSelected, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
   randomId, saveBlocked, saveConversations, saveCurrent, saveLang, saveProjects, saveSelected, saveTheme,
 } from './chat/store'
 import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
 import {
   IconArrowUp, IconAsk, IconBulb, IconChat, IconCheck, IconClose, IconCode, IconCopy, IconEdit, IconFolder, IconGear,
-  IconDownload, IconImage, IconMenu, IconMic, IconPin, IconPlus, IconSparkle, IconRefresh, IconSearch, IconShare, IconStop, IconTrash, IconWrite,
+  IconImage, IconMenu, IconMic, IconPin, IconPlus, IconSparkle, IconRefresh, IconSearch, IconShare, IconStop, IconTrash, IconWrite,
 } from './chat/icons'
 import './multichat.css'
 
@@ -73,6 +73,9 @@ const systemDark = () => (typeof window !== 'undefined' && window.matchMedia?.('
 export default function MultiChatApp() {
   const [models, setModels] = useState<ModelInfo[]>([])
   const [dailyLimit, setDailyLimit] = useState(100)
+  const [imageModels, setImageModels] = useState<ModelInfo[]>([])
+  const [imageSelected, setImageSelected] = useState<string[]>(() => loadImageSelected())
+  const [imageLimit, setImageLimit] = useState(20)
   const [modelsError, setModelsError] = useState(false)
   const [selected, setSelected] = useState<string[]>(() => loadSelected())
   const [convs, setConvs] = useState<Conversation[]>(() => loadConversations())
@@ -122,16 +125,17 @@ export default function MultiChatApp() {
   const usable = useCallback((id: string) => blockedUntil(id) <= now && (used[id] ?? 0) < dailyLimit, [blockedUntil, now, used, dailyLimit])
   const activeSelected = useMemo(() => selected.filter(usable), [selected, usable])
   const busy = turns.some(x => x.answer.status === 'loading')
-  const labelOf = useCallback((id: string) => models.find(m => m.id === id)?.label ?? id.split('/').pop() ?? id, [models])
+  const labelOf = useCallback((id: string) => models.find(m => m.id === id)?.label ?? imageModels.find(m => m.id === id)?.label ?? id.split('/').pop() ?? id, [models, imageModels])
   const projectOf = (id?: string) => projects.find(p => p.id === id)
 
   const loadUsage = useCallback(async () => {
     try {
       const res = await fetch(`${API_URL}/api/usage?uid=${encodeURIComponent(uid)}`)
       if (!res.ok) return
-      const data = await res.json() as { limit?: number; used?: Record<string, number> }
+      const data = await res.json() as { limit?: number; used?: Record<string, number>; extra?: { image?: number } }
       if (data.used) setUsed(data.used)
       if (data.limit) setDailyLimit(data.limit)
+      if (data.extra?.image) setImageLimit(data.extra.image)
     } catch { /* usage is informational */ }
   }, [uid])
 
@@ -139,8 +143,15 @@ export default function MultiChatApp() {
     try {
       const res = await fetch(`${API_URL}/api/models`)
       if (!res.ok) throw new Error(String(res.status))
-      const data = await res.json() as { models: ModelInfo[]; dailyLimit?: number }
+      const data = await res.json() as { models: ModelInfo[]; imageModels?: ModelInfo[]; dailyLimit?: number; imageLimit?: number }
       setModels(data.models)
+      const imgs = data.imageModels ?? []
+      setImageModels(imgs)
+      if (data.imageLimit) setImageLimit(data.imageLimit)
+      setImageSelected(prev => {
+        const valid = prev.filter(id => imgs.some(m => m.id === id))
+        return valid.length ? valid : imgs.slice(0, 1).map(m => m.id)
+      })
       if (data.dailyLimit) setDailyLimit(data.dailyLimit)
       setModelsError(false)
       setSelected(prev => {
@@ -165,6 +176,7 @@ export default function MultiChatApp() {
   useEffect(() => { saveProjects(projects) }, [projects])
   useEffect(() => { saveCurrent(currentId) }, [currentId])
   useEffect(() => { saveSelected(selected) }, [selected])
+  useEffect(() => { saveImageSelected(imageSelected) }, [imageSelected])
   useEffect(() => { saveBlocked(blocked) }, [blocked])
   useEffect(() => { saveTheme(themePref) }, [themePref])
   useEffect(() => { saveLang(lang) }, [lang])
@@ -250,15 +262,19 @@ export default function MultiChatApp() {
     }
   }
 
-  async function callImage(promptText: string): Promise<{ ok: true; image: string } | { ok: false; error: string; code?: string; retryAt?: number }> {
+  async function callImage(promptText: string, modelId: string): Promise<{ ok: true; image: string } | { ok: false; error: string; code?: string; retryAt?: number }> {
     const controller = new AbortController()
     aborters.current.add(controller)
     try {
       const res = await fetch(`${API_URL}/api/image`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid, prompt: promptText }), signal: controller.signal,
+        body: JSON.stringify({ uid, prompt: promptText, model: modelId }), signal: controller.signal,
       })
-      const data = await res.json().catch(() => ({})) as { image?: string; error?: string; code?: string; retryAfter?: number }
+      const data = await res.json().catch(() => ({})) as { image?: string; error?: string; code?: string; retryAfter?: number; remaining?: number; limit?: number }
+      if (typeof data.remaining === 'number') {
+        const limit = data.limit ?? imageLimit
+        setUsed(prev => ({ ...prev, '@image': Math.max(0, limit - data.remaining!) }))
+      }
       if (!res.ok || !data.image) {
         const wait = Number(data.retryAfter ?? res.headers.get('Retry-After')) || 0
         return { ok: false, error: data.error || '—', code: data.code, retryAt: wait > 0 ? nowMs() + wait * 1000 : undefined }
@@ -278,9 +294,12 @@ export default function MultiChatApp() {
 
     if (turn.kind === 'image') {
       setAnswer(convId, turn.id, { status: 'loading', phase: 'drafting' })
-      const r = await callImage(turn.prompt)
-      if (r.ok) setAnswer(convId, turn.id, { status: 'done', image: r.image, text: '' })
-      else if (r.code !== 'aborted') setAnswer(convId, turn.id, { status: 'error', error: r.error, retryAt: r.retryAt })
+      const results = await Promise.all(targets.map(async id => ({ id, r: await callImage(turn.prompt, id) })))
+      if (results.some(x => !x.r.ok && (x.r as { code?: string }).code === 'aborted')) return
+      const images = results.flatMap(x => (x.r.ok ? [{ id: x.id, src: x.r.image }] : []))
+      if (images.length) { setAnswer(convId, turn.id, { status: 'done', images, text: '' }); return }
+      const first = results.find(x => !x.r.ok)?.r as { error: string; retryAt?: number } | undefined
+      setAnswer(convId, turn.id, { status: 'error', error: first?.error ?? '—', retryAt: first?.retryAt })
       return
     }
 
@@ -351,8 +370,8 @@ export default function MultiChatApp() {
     const images = override === undefined ? attachments : []
     const isImage = imageMode && override === undefined
     let targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
-    if (isImage) targets = targets.slice(0, 1)
-    if (!text || (targets.length === 0 && !isImage) || busy) return
+    if (isImage) targets = imageSelected
+    if (!text || targets.length === 0 || busy) return
     if (images.length && !isImage) {
       const seeing = targets.filter(id => models.find(m => m.id === id)?.vision)
       if (seeing.length === 0) { flash(t.needVision); return }
@@ -385,7 +404,7 @@ export default function MultiChatApp() {
     if (!current || busy) return
     // Never swap in a different model: retry only with the models this turn was asked of.
     const use = turn.kind === 'image' ? turn.models : turn.models.filter(usable)
-    if (use.length === 0 && turn.kind !== 'image') { flash(t.modelPaused); return }
+    if (use.length === 0) { flash(t.modelPaused); return }
     startTurn(current.id, turn.prompt, use, turn)
   }
 
@@ -511,7 +530,8 @@ export default function MultiChatApp() {
   const wordCount = countWords(prompt)
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.includes(id))
-  const chipLabel = activeSelected.length === 0
+  const imageChip = imageSelected.length === 0 ? t.pickModel : imageSelected.length === 1 ? labelOf(imageSelected[0]) : `${labelOf(imageSelected[0])} +${imageSelected.length - 1}`
+  const chipLabel = imageMode ? imageChip : activeSelected.length === 0
     ? t.pickModel
     : activeSelected.length === 1
       ? labelOf(activeSelected[0])
@@ -594,7 +614,7 @@ export default function MultiChatApp() {
                 <div className="mc-assistant">
                   <div className="mc-by">
                     <img src={logo} alt="" /><b>{APP_NAME}</b><span>·</span>
-                    <em dir="ltr">{turn.kind === 'image' ? 'FLUX.1 schnell' : (a.status === 'done' && a.by?.length ? a.by : turn.models).map(labelOf).join(' + ')}</em>
+                    <em dir="ltr">{(turn.kind !== 'image' && a.status === 'done' && a.by?.length ? a.by : turn.models).map(labelOf).join(' + ')}</em>
                   </div>
                   {a.status === 'loading' && (
                     <div className="mc-loading" role="status">
@@ -615,15 +635,20 @@ export default function MultiChatApp() {
                   )}
                   {a.status === 'done' && (
                     <>
-                      {a.image
-                        ? <img className="mc-genimg" src={a.image} alt={turn.prompt} />
+                      {a.images
+                        ? <div className="mc-genimgs">{a.images.map(im => (
+                            <figure key={im.id}>
+                              <img className="mc-genimg" src={im.src} alt={turn.prompt} />
+                              <figcaption dir="ltr">{labelOf(im.id)} · <a href={im.src} download={`${APP_NAME}-${im.id.split('/').pop()}.jpg`}>{t.download}</a></figcaption>
+                            </figure>
+                          ))}</div>
                         : <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>}
                       <div className="mc-actions">
-                        {a.image
-                          ? <a className="mc-act" href={a.image} download={`${APP_NAME}-${turn.id}.jpg`}><IconDownload />{t.download}</a>
+                        {a.images
+                          ? null
                           : <button type="button" onClick={() => void copyText(a.text ?? '')}><IconCopy />{t.copy}</button>}
                         <button type="button" onClick={() => retry(turn)} disabled={busy}><IconRefresh />{t.regenerate}</button>
-                        {!a.image && <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>}
+                        {!a.images && <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>}
                       </div>
                     </>
                   )}
@@ -716,13 +741,13 @@ export default function MultiChatApp() {
             <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={e => void addFiles(e.target.files)} />
             <button type="button" className="mc-tool" aria-label={t.attach} disabled={attachments.length >= MAX_ATTACH || imageMode} onClick={() => fileRef.current?.click()}><IconImage /></button>
             <button type="button" className={`mc-tool${imageMode ? ' on' : ''}`} aria-label={t.imageMode} aria-pressed={imageMode}
-              onClick={() => { setImageMode(v => !v); if (!imageMode) { setAttachments([]); flash(t.imageModeOn) } }}><IconSparkle /></button>
+              onClick={() => { setImageMode(v => !v); if (!imageMode) { setAttachments([]); flash(imageSelected.length ? t.imageWillUse(imageSelected.map(labelOf).join(', ')) : t.imageModeOn) } }}><IconSparkle /></button>
             <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog"><span dir="auto">{chipLabel}</span> <i>▾</i></button>
             {wordCount > MAX_MESSAGE_WORDS - 1000 && <span className="mc-count">{t.charCount(wordCount, MAX_MESSAGE_WORDS)}</span>}
             <button type="button" className={`mc-tool${rec !== 'idle' ? ' rec' : ''}`} aria-label={t.mic} disabled={rec === 'transcribing' || busy} onClick={() => (rec === 'recording' ? stopRecording(false) : void startRecording())}><IconMic /></button>
             {busy
               ? <button type="button" className="mc-send stop" aria-label={t.stop} onClick={stopAll}><IconStop /></button>
-              : <button type="submit" className="mc-send" disabled={!prompt.trim() || (activeSelected.length === 0 && !imageMode) || rec !== 'idle'} aria-label={t.send}><IconArrowUp /></button>}
+              : <button type="submit" className="mc-send" disabled={!prompt.trim() || (imageMode ? imageSelected.length === 0 : activeSelected.length === 0) || rec !== 'idle'} aria-label={t.send}><IconArrowUp /></button>}
           </div>
         </form>
       )}
@@ -804,35 +829,66 @@ export default function MultiChatApp() {
           <div className="mc-backdrop" onClick={() => setSheet(false)} />
           <div className="mc-sheet" role="dialog" aria-label={t.models}>
             <div className="mc-grab" />
-            <h2>{t.models}</h2>
-            <p className="mc-muted">{activeSelected.length > 1 ? t.modelsTogether : t.modelsPickSome}</p>
-            <ul>
-              <li>
-                <button type="button" className="mc-row" disabled={selectableIds.length === 0}
-                  onClick={() => setSelected(allSelected ? selectableIds.slice(0, 1) : selectableIds)}>
-                  <span><b>{t.allModels}</b><small>{t.thinkTogether}</small></span>
-                  <span className={`mc-box${allSelected ? ' on' : ''}`}>{allSelected ? <IconCheck /> : null}</span>
-                </button>
-              </li>
-              {models.map(m => {
-                const until = blockedUntil(m.id)
-                const left = Math.max(0, dailyLimit - (used[m.id] ?? 0))
-                const out = until > now || left === 0
-                const returnAt = until > now ? until : nextUtcMidnight(now)
-                const on = selected.includes(m.id) && !out
-                return (
-                  <li key={m.id}>
-                    <button type="button" className={`mc-row${out ? ' paused' : ''}`} disabled={out} aria-pressed={selected.includes(m.id)} onClick={() => toggleModel(m.id)}>
-                      <span>
-                        <b>{m.label}</b>
-                        <small>{out ? t.pausedUntil(formatWait(returnAt - now, lang), clockTime(returnAt, lang)) : `${lang === 'ar' ? (m.desc ?? m.maker) : m.maker} · ${t.left(left, dailyLimit)}`}</small>
-                      </span>
-                      <span className={`mc-box${on ? ' on' : ''}`}>{on ? <IconCheck /> : null}</span>
+            {imageMode ? (
+              <>
+                <h2>{t.imageModels}</h2>
+                <p className="mc-muted">{t.imageModelsHint} {t.imagesLeft(Math.max(0, imageLimit - (used['@image'] ?? 0)), imageLimit)}</p>
+                {imageModels.length === 0 && <p className="mc-muted">{t.noImageModels}</p>}
+                <ul>
+                  <li>
+                    <button type="button" className="mc-row" disabled={imageModels.length === 0}
+                      onClick={() => setImageSelected(imageSelected.length === imageModels.length ? imageModels.slice(0, 1).map(m => m.id) : imageModels.map(m => m.id))}>
+                      <span><b>{t.allImageModels}</b><small>{imageModels.length}</small></span>
+                      <span className={`mc-box${imageModels.length > 0 && imageSelected.length === imageModels.length ? ' on' : ''}`}>{imageModels.length > 0 && imageSelected.length === imageModels.length ? <IconCheck /> : null}</span>
                     </button>
                   </li>
-                )
-              })}
-            </ul>
+                  {imageModels.map(m => {
+                    const on = imageSelected.includes(m.id)
+                    return (
+                      <li key={m.id}>
+                        <button type="button" className="mc-row" aria-pressed={on}
+                          onClick={() => setImageSelected(prev => prev.includes(m.id) ? (prev.length > 1 ? prev.filter(x => x !== m.id) : prev) : [...prev, m.id])}>
+                          <span><b dir="ltr">{m.label}</b><small>{lang === 'ar' ? (m.desc ?? m.maker) : m.maker}</small></span>
+                          <span className={`mc-box${on ? ' on' : ''}`}>{on ? <IconCheck /> : null}</span>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </>
+            ) : (
+              <>
+              <h2>{t.models}</h2>
+              <p className="mc-muted">{activeSelected.length > 1 ? t.modelsTogether : t.modelsPickSome}</p>
+              <ul>
+                <li>
+                  <button type="button" className="mc-row" disabled={selectableIds.length === 0}
+                    onClick={() => setSelected(allSelected ? selectableIds.slice(0, 1) : selectableIds)}>
+                    <span><b>{t.allModels}</b><small>{t.thinkTogether}</small></span>
+                    <span className={`mc-box${allSelected ? ' on' : ''}`}>{allSelected ? <IconCheck /> : null}</span>
+                  </button>
+                </li>
+                {models.map(m => {
+                  const until = blockedUntil(m.id)
+                  const left = Math.max(0, dailyLimit - (used[m.id] ?? 0))
+                  const out = until > now || left === 0
+                  const returnAt = until > now ? until : nextUtcMidnight(now)
+                  const on = selected.includes(m.id) && !out
+                  return (
+                    <li key={m.id}>
+                      <button type="button" className={`mc-row${out ? ' paused' : ''}`} disabled={out} aria-pressed={selected.includes(m.id)} onClick={() => toggleModel(m.id)}>
+                        <span>
+                          <b>{m.label}</b>
+                          <small>{out ? t.pausedUntil(formatWait(returnAt - now, lang), clockTime(returnAt, lang)) : `${lang === 'ar' ? (m.desc ?? m.maker) : m.maker} · ${t.left(left, dailyLimit)}`}</small>
+                        </span>
+                        <span className={`mc-box${on ? ' on' : ''}`}>{on ? <IconCheck /> : null}</span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+              </>
+            )}
             <button type="button" className="mc-done" onClick={() => setSheet(false)}>{t.confirmSelection}</button>
           </div>
         </>
