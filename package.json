@@ -13,7 +13,7 @@
     "android:name": "node scripts/set-app-name.mjs"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2",
+    "concurrently": "^10.1.0",
     "jsdom": "^27.4.0"
   },
   "engines": {
