@@ -8,6 +8,8 @@
 //   POST /api/chat         (Bearer) { model, messages, turn } -> { answer, images?, ms, remaining, limit }
 //   POST /api/transcribe   (Bearer) { audio, lang }      -> { text }
 //   POST /api/image        (Bearer) { prompt, model }    -> { image }
+//   POST /api/image/edit   (Bearer) { image, prompt, width, height } -> { image, model }
+//                          The picture itself is edited (image-to-image), not redrawn from a description.
 //
 // Every account has MESSAGE_LIMIT messages per UTC day; the admin account has no limit.
 // Passwords are never stored or logged: only a PBKDF2-SHA256 digest with a random salt.
@@ -44,6 +46,11 @@ const IMAGE_MODELS = [
 ];
 // The model used when the assistant decides to draw inside a normal chat.
 const CHAT_IMAGE_MODEL = IMAGE_MODELS[0];
+// Editing a picture the contact sent: FLUX.2 reads the picture itself and changes only what is asked.
+// klein-4b is the fast one; klein-9b is the fallback when 4B refuses a request.
+const EDIT_MODELS = ['@cf/black-forest-labs/flux-2-klein-4b', '@cf/black-forest-labs/flux-2-klein-9b'];
+const EDIT_MAX_INPUT = 512;       // the model takes input pictures under 512x512
+const EDIT_KEEP = ' Keep everything else in the picture exactly as it is: the same person, the same face, the same pose, the same framing, the same background, and the same colours everywhere the change does not touch. Do not add, remove or restyle anything else.';
 const PROMPT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const STT_LIMIT = 60;            // voice transcriptions per account per day
 const IMG_LIMIT = 20;            // generated images per account per day
@@ -430,7 +437,7 @@ async function handleChat(request, env, ctx, user) {
     ]);
     const answer = extractText(res);
     if (!answer) throw new Error('empty');
-    const drawn = await drawIfWanted(env, user, quota.turn, lastUser, answer);
+    const drawn = await drawIfWanted(env, user, quota.turn, lastUser, answer, !!body.noDraw);
     const out = {
       model: model.id,
       answer: drawn.text,
@@ -440,6 +447,7 @@ async function handleChat(request, env, ctx, user) {
       unlimited: !!user.admin,
     };
     if (drawn.images.length) out.images = drawn.images;
+    if (drawn.edit) out.edit = drawn.edit;
     return json(out);
   } catch (e) {
     // A failed call must not eat the user's daily allowance.
@@ -454,6 +462,16 @@ function toBase64(buf) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(bin);
+}
+
+// Models answer with JSON, with raw bytes or with a stream: pull the base64 picture out of any of them.
+async function imageFromOutput(out) {
+  if (out && typeof out.image === 'string') return out.image;
+  if (typeof out === 'string') return out;
+  if (out && (out instanceof ArrayBuffer || ArrayBuffer.isView(out) || typeof out.getReader === 'function')) {
+    return toBase64(await new Response(out).arrayBuffer());
+  }
+  return '';
 }
 
 // Runs one image model and returns a base64 string (models answer with JSON or with raw image bytes).
@@ -471,12 +489,44 @@ async function generateImage(env, im, prompt) {
   } else {
     out = await env.AI.run(im.id, { prompt: prompt, width: 1024, height: 1024 });
   }
-  if (out && typeof out.image === 'string') return out.image;
-  if (typeof out === 'string') return out;
-  if (out && (out instanceof ArrayBuffer || ArrayBuffer.isView(out) || typeof out.getReader === 'function')) {
-    return toBase64(await new Response(out).arrayBuffer());
-  }
-  return '';
+  return await imageFromOutput(out);
+}
+
+// Decodes a data URL picture into bytes the image model can take as input.
+function dataUrlPicture(dataUrl) {
+  if (typeof dataUrl !== 'string') return null;
+  const m = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+  if (!m) return null;
+  let bin;
+  try { bin = atob(m[2].replace(/\s+/g, '')); } catch (e) { return null; }
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (!bytes.length) return null;
+  const kind = m[1].toLowerCase();
+  return { bytes: bytes, mime: kind === 'png' ? 'image/png' : kind === 'webp' ? 'image/webp' : 'image/jpeg' };
+}
+
+// Output size that keeps the picture's shape at roughly a megapixel.
+function editSize(w, h) {
+  const inW = Number(w) > 0 ? Number(w) : 0;
+  const inH = Number(h) > 0 ? Number(h) : 0;
+  const long = Math.max(inW, inH);
+  if (!long) return { width: 1024, height: 1024 };
+  const scale = 1024 / long;
+  const round16 = function (n) { return Math.max(256, Math.min(1920, Math.round(n / 16) * 16)); };
+  return { width: round16(inW * scale), height: round16(inH * scale) };
+}
+
+// Image-to-image: the contact's own picture goes to the model together with the change to make.
+async function editImage(env, model, prompt, pic, size) {
+  const form = new FormData();
+  form.append('prompt', prompt);
+  form.append('input_image_0', new Blob([pic.bytes], { type: pic.mime }), 'photo.jpg');
+  form.append('width', String(size.width));
+  form.append('height', String(size.height));
+  const fr = new Response(form);
+  const out = await env.AI.run(model, { multipart: { body: fr.body, contentType: fr.headers.get('content-type') } });
+  return await imageFromOutput(out);
 }
 
 // The image models understand English best: have a text model turn the request into a good English prompt.
@@ -497,7 +547,7 @@ const IMAGE_MARK = /\[\[\s*image\s*:\s*([^\]\n]{1,600})\]\]/i;
 const IMAGE_INTENT = /(ارسم|ارسملي|ارسم\s+لي|اعمل(?:لي)?\s*(?:صورة|صوره|صور)|صمم(?:لي)?\s*(?:صورة|صوره)|صورة\s+(?:ل|عن)|صوره\s+(?:ل|عن)|رسمة|رسمه|generate\s+(?:an?\s+)?image|create\s+(?:an?\s+)?image|draw\s+|make\s+(?:an?\s+)?image|picture\s+of|image\s+of)/i;
 
 // If the answer asks for a picture, or the user clearly asked for one, draw it and return it with the text.
-async function drawIfWanted(env, user, turn, userText, answer) {
+async function drawIfWanted(env, user, turn, userText, answer, noDraw) {
   let text = answer;
   let wanted = '';
   const mark = IMAGE_MARK.exec(text);
@@ -508,6 +558,8 @@ async function drawIfWanted(env, user, turn, userText, answer) {
     wanted = userText;
   }
   if (!wanted) return { text: text, images: [] };
+  // The caller edits a picture it already has (the contact's photo): hand back the change, draw nothing.
+  if (noDraw) return { text: text, images: [], edit: wanted };
   if (!(await claimImage(env, user, turn))) return { text: text, images: [] };
   let charged = false;
   if (!user.admin) {
@@ -564,6 +616,40 @@ async function handleImage(request, env, ctx, user) {
   }
 }
 
+// Edits the picture itself: the original goes in, a changed version of the same picture comes back.
+async function handleImageEdit(request, env, ctx, user) {
+  const g = await guard(request, env, user, '@image', IMG_LIMIT);
+  if (g.res) return g.res;
+  const pic = dataUrlPicture(g.body.image);
+  if (!pic) return json({ error: 'الصورة المرفقة غير صالحة.' }, 400);
+  if (pic.bytes.length > 2500000) return json({ error: 'الصورة كبيرة جدًا.' }, 400);
+  const change = typeof g.body.prompt === 'string' ? g.body.prompt.trim() : '';
+  if (!change || change.length > 1000) return json({ error: 'اكتب التعديل المطلوب (حتى 1000 حرف).' }, 400);
+  const size = editSize(g.body.width, g.body.height);
+  const q = await takeQuota(env, user, g);
+  if (q.res) return q.res;
+  // The model reads English best; an Arabic request is turned into English first.
+  const english = /[^\x00-\x7F]/.test(change) ? await englishPrompt(env, change) : change;
+  const prompt = 'Edit the input picture: ' + english.replace(/\s+/g, ' ').trim() + '.' + EDIT_KEEP;
+  let last = null;
+  for (const model of EDIT_MODELS) {
+    try {
+      const image = await withTimeout(editImage(env, model, prompt, pic, size), IMAGE_TIMEOUT_MS + 60000);
+      if (!image) throw new Error('empty');
+      return json({
+        model: model,
+        image: 'data:image/jpeg;base64,' + image,
+        prompt: english,
+        remaining: user.admin ? null : IMG_LIMIT - q.count,
+        limit: IMG_LIMIT,
+        unlimited: !!user.admin,
+      });
+    } catch (e) { last = e; }
+  }
+  if (!user.admin) { await refund(env, user.username, g.kind); await refund(env, q.ipKey, '*'); }
+  return json({ error: 'تعذّر تعديل الصورة الآن. حاول مرة أخرى.', code: 'error', detail: String((last && last.message) || '') }, 502);
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -595,6 +681,7 @@ export default {
         if (url.pathname === '/api/chat' && request.method === 'POST') return await handleChat(request, env, ctx, user);
         if (url.pathname === '/api/transcribe' && request.method === 'POST') return await handleTranscribe(request, env, ctx, user);
         if (url.pathname === '/api/image' && request.method === 'POST') return await handleImage(request, env, ctx, user);
+        if (url.pathname === '/api/image/edit' && request.method === 'POST') return await handleImageEdit(request, env, ctx, user);
         return json({ error: 'غير موجود.' }, 404);
       }
     } catch (e) {
