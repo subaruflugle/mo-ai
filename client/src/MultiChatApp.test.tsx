@@ -9,7 +9,7 @@ const MODELS = [
   { id: 'm/c', label: 'Gamma', maker: 'Z' },
 ]
 type Msg = { role: string; content: string }
-type Call = { uid: string; model: string; messages: Msg[] }
+type Call = { uid: string; model: string; messages: Msg[]; turn?: string }
 
 let root: Root
 let container: HTMLDivElement
@@ -28,23 +28,41 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+const SESSION = { username: 'tester', admin: false }
+const TOKEN = 'token-1234567890abcdef'
+
+/** Puts a saved session on the device, as a signed-in app would have. */
+function seedSession() {
+  localStorage.setItem('mc_token_v1', JSON.stringify(TOKEN))
+  localStorage.setItem('mc_user_v1', JSON.stringify(SESSION))
+}
+const meOk = () => new Response(JSON.stringify({ user: SESSION, limit: 1000 }), { status: 200 })
+const modelsOk = () => new Response(JSON.stringify({ models: MODELS, dailyLimit: 1000, imageLimit: 20 }), { status: 200 })
+const usageOk = () => new Response(JSON.stringify({ limit: 1000, used: { '*': 0 }, extra: { image: 20 }, imageUsed: 0 }), { status: 200 })
+
 function mockApi(handler: (call: Call) => Response) {
   const calls: Call[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const u = String(url)
-    if (u.endsWith('/api/models')) return new Response(JSON.stringify({ models: MODELS, dailyLimit: 100 }), { status: 200 })
-    if (u.includes('/api/usage')) return new Response(JSON.stringify({ limit: 100, used: {} }), { status: 200 })
+    if (u.endsWith('/api/auth/me')) return meOk()
+    if (u.endsWith('/api/models')) return modelsOk()
+    if (u.includes('/api/usage')) return usageOk()
     const body = JSON.parse(String(init?.body)) as Call
     calls.push(body)
     return handler(body)
   }))
   return calls
 }
-const ok = (answer: string) => new Response(JSON.stringify({ answer, ms: 10, remaining: 99, limit: 100 }), { status: 200 })
+const ok = (answer: string) => new Response(JSON.stringify({ answer, ms: 10, remaining: 999, limit: 1000 }), { status: 200 })
+const withImage = (answer: string, src: string) => new Response(JSON.stringify({
+  answer, ms: 10, remaining: 999, limit: 1000,
+  images: [{ id: '@cf/black-forest-labs/flux-1-schnell', src }],
+}), { status: 200 })
 
 async function flush() { await act(async () => { await new Promise(r => setTimeout(r, 0)) }) }
 
-async function mount() {
+async function mount(options: { signedIn?: boolean } = {}) {
+  if (options.signedIn !== false) seedSession()
   vi.stubEnv('VITE_CHAT_API_URL', 'https://chat.example.test')
   vi.resetModules()
   const { default: MultiChatApp } = await import('./MultiChatApp')
@@ -112,6 +130,9 @@ describe('MultiChatApp', () => {
     expect(calls).toHaveLength(4) // 3 drafts + 1 merge
     expect(calls[3].model).toBe('@cf/openai/gpt-oss-120b')
     expect(calls[3].messages).toHaveLength(1)
+    // one message answered by several models is one turn, so it counts once
+    expect(calls[0].turn).toBeTruthy()
+    expect(new Set(calls.map(c => c.turn)).size).toBe(1)
     expect(text()).toContain('الرد النهائي')
     expect(text()).toContain('عرض ردود النماذج')
   })
@@ -220,8 +241,9 @@ describe('MultiChatApp', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const u = String(url)
       urls.push(u)
-      if (u.endsWith('/api/models')) return new Response(JSON.stringify({ models: MODELS, imageModels: [{ id: 'img/a', label: 'Pic A', maker: 'X' }, { id: 'img/b', label: 'Pic B', maker: 'Y' }], dailyLimit: 100 }), { status: 200 })
-      if (u.includes('/api/usage')) return new Response(JSON.stringify({ limit: 100, used: {} }), { status: 200 })
+      if (u.endsWith('/api/auth/me')) return meOk()
+      if (u.endsWith('/api/models')) return new Response(JSON.stringify({ models: MODELS, imageModels: [{ id: 'img/a', label: 'Pic A', maker: 'X' }, { id: 'img/b', label: 'Pic B', maker: 'Y' }], dailyLimit: 1000 }), { status: 200 })
+      if (u.includes('/api/usage')) return usageOk()
       if (u.endsWith('/api/image')) {
         expect(JSON.parse(String(init?.body)).prompt).toBe('تفاحة وحمامة')
         models.push(JSON.parse(String(init?.body)).model)
@@ -249,8 +271,9 @@ describe('MultiChatApp', () => {
   it('shows a stop button while generating and stops cleanly', async () => {
     vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
       const u = String(url)
-      if (u.endsWith('/api/models')) return Promise.resolve(new Response(JSON.stringify({ models: MODELS, dailyLimit: 100 }), { status: 200 }))
-      if (u.includes('/api/usage')) return Promise.resolve(new Response(JSON.stringify({ limit: 100, used: {} }), { status: 200 }))
+      if (u.endsWith('/api/auth/me')) return Promise.resolve(meOk())
+      if (u.endsWith('/api/models')) return Promise.resolve(modelsOk())
+      if (u.includes('/api/usage')) return Promise.resolve(usageOk())
       return new Promise((_, reject) => { init?.signal?.addEventListener('abort', () => reject(new DOMException('x', 'AbortError'))) })
     }))
     await mount()
@@ -261,5 +284,44 @@ describe('MultiChatApp', () => {
     await click(stop)
     expect(text()).toContain('تم إيقاف التوليد')
     expect(labelBtn('إيقاف')).toBeFalsy()
+  })
+
+  it('asks for an account before showing the chat, then signs in', async () => {
+    const logins: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url)
+      if (u.endsWith('/api/auth/login')) {
+        const body = JSON.parse(String(init?.body)) as { username: string; password: string }
+        logins.push(body.username)
+        expect(body.password).toBe('secret123')
+        return new Response(JSON.stringify({ token: TOKEN, user: { username: body.username, admin: false } }), { status: 200 })
+      }
+      if (u.endsWith('/api/auth/me')) return meOk()
+      if (u.endsWith('/api/models')) return modelsOk()
+      if (u.includes('/api/usage')) return usageOk()
+      return new Response('{}', { status: 500 })
+    }))
+    await mount({ signedIn: false })
+    expect(text()).toContain('تسجيل الدخول')
+    expect(text()).not.toContain('كيف أساعدك اليوم؟')
+
+    const inputs = container.querySelectorAll('.mc-auth-form input')
+    await setInput(inputs[0] as HTMLInputElement, 'adham')
+    await setInput(inputs[1] as HTMLInputElement, 'secret123')
+    await act(async () => { (container.querySelector('.mc-auth-form button[type="submit"]') as HTMLElement).click() })
+    await flush(); await flush()
+    expect(logins).toEqual(['adham'])
+    expect(text()).toContain('كيف أساعدك اليوم؟')
+    expect(JSON.parse(localStorage.getItem('mc_token_v1')!)).toBe(TOKEN)
+  })
+
+  it('shows the picture the model drew inside the chat answer', async () => {
+    const calls = mockApi(() => withImage('اتفضل الصورة', 'data:image/jpeg;base64,AAAA'))
+    await mount()
+    await send('ارسم لي قطة')
+    expect(calls[0].messages[calls[0].messages.length - 1].content).toBe('ارسم لي قطة')
+    expect(text()).toContain('اتفضل الصورة')
+    const img = container.querySelector('img.mc-genimg')
+    expect(img?.getAttribute('src')).toBe('data:image/jpeg;base64,AAAA')
   })
 })

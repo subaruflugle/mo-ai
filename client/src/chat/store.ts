@@ -7,6 +7,8 @@ const K_SELECTED = 'mc_selected_v1'
 const K_IMG_SELECTED = 'mc_imgmodels_v1'
 const K_BLOCKED = 'mc_blocked_v1'   // model id -> epoch ms when it should work again ('*' = every model)
 const K_UID = 'mc_uid_v1'
+const K_TOKEN = 'mc_token_v1'
+const K_USER = 'mc_user_v1'
 const MAX_CONVS = 60
 const MAX_TURNS = 40
 
@@ -83,3 +85,28 @@ export function loadTheme(): ThemePref {
 export const saveTheme = (t: ThemePref) => { write(K_THEME, t) }
 export const loadLang = (): Lang => (read<string>(K_LANG, 'ar') === 'en' ? 'en' : 'ar')
 export const saveLang = (l: Lang) => { write(K_LANG, l) }
+
+// --- account session ---------------------------------------------------------
+export interface Account { username: string; admin: boolean }
+
+export const loadToken = (): string => {
+  const v = read<string>(K_TOKEN, '')
+  return typeof v === 'string' ? v : ''
+}
+export function saveToken(token: string): void {
+  try {
+    if (token) localStorage.setItem(K_TOKEN, JSON.stringify(token))
+    else localStorage.removeItem(K_TOKEN)
+  } catch { /* storage full or blocked */ }
+}
+
+export function loadUser(): Account | null {
+  const v = read<Account | null>(K_USER, null)
+  return v && typeof v.username === 'string' ? { username: v.username, admin: !!v.admin } : null
+}
+export function saveUser(user: Account | null): void {
+  try {
+    if (user) localStorage.setItem(K_USER, JSON.stringify(user))
+    else localStorage.removeItem(K_USER)
+  } catch { /* storage full or blocked */ }
+}

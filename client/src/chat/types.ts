@@ -20,7 +20,7 @@ export interface Answer {
   /** models whose drafts were available */
   by?: string[]
   /** generated pictures, one per image model (data URLs); not persisted */
-  images?: { id: string; src: string }[]
+  images?: { id: string; src: string; prompt?: string }[]
 }
 
 export interface Turn {

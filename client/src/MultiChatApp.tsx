@@ -14,6 +14,9 @@ import {
   randomId, saveBlocked, saveConversations, saveCurrent, saveLang, saveProjects, saveSelected, saveTheme,
 } from './chat/store'
 import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
+import AuthScreen from './AuthScreen'
+import { authHeaders, currentAccount, getToken, signOutLocal, storeAccount } from './lib/auth'
+import type { Account } from './lib/auth'
 import {
   IconArrowUp, IconAsk, IconBulb, IconChat, IconCheck, IconClose, IconCode, IconCopy, IconEdit, IconFolder, IconGear,
   IconImage, IconMenu, IconMic, IconPin, IconPlus, IconSparkle, IconRefresh, IconSearch, IconShare, IconStop, IconTrash, IconWrite,
@@ -57,8 +60,10 @@ const MAX_REC_SECONDS = 120
 
 const SUGGEST_ICONS = [IconWrite, IconCode, IconBulb, IconAsk]
 
+type GenImage = { id: string; src: string; prompt?: string }
+
 type CallResult =
-  | { ok: true; text: string; ms: number }
+  | { ok: true; text: string; ms: number; images?: GenImage[] }
   | { ok: false; error: string; code?: string; retryAt?: number }
 
 type View = { kind: 'chat' } | { kind: 'projects' } | { kind: 'project'; id: string }
@@ -98,6 +103,8 @@ export default function MultiChatApp() {
   const [notice, setNotice] = useState('')
   const [attachments, setAttachments] = useState<string[]>([])
   const [imageMode, setImageMode] = useState(false)
+  const [account, setAccount] = useState<Account | null>(() => currentAccount())
+  const [authed, setAuthed] = useState<boolean>(() => !!getToken())
   const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recSecs, setRecSecs] = useState(0)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -122,22 +129,36 @@ export default function MultiChatApp() {
   const current = convs.find(c => c.id === currentId) ?? null
   const turns = useMemo(() => current?.turns ?? [], [current])
   const blockedUntil = useCallback((id: string) => Math.max(blocked[id] ?? 0, blocked['*'] ?? 0), [blocked])
-  const usable = useCallback((id: string) => blockedUntil(id) <= now && (used[id] ?? 0) < dailyLimit, [blockedUntil, now, used, dailyLimit])
+  const unlimited = !!account?.admin
+  const usable = useCallback((id: string) => blockedUntil(id) <= now && (unlimited || (used['*'] ?? 0) < dailyLimit), [blockedUntil, now, used, dailyLimit, unlimited])
   const activeSelected = useMemo(() => selected.filter(usable), [selected, usable])
   const busy = turns.some(x => x.answer.status === 'loading')
   const labelOf = useCallback((id: string) => models.find(m => m.id === id)?.label ?? imageModels.find(m => m.id === id)?.label ?? id.split('/').pop() ?? id, [models, imageModels])
   const projectOf = (id?: string) => projects.find(p => p.id === id)
 
+  const endSession = useCallback(() => {
+    signOutLocal()
+    setAccount(null)
+    setAuthed(false)
+    setUsed({})
+  }, [])
+  const signedIn = useCallback((user: Account) => {
+    storeAccount(user)
+    setAccount(user)
+    setAuthed(true)
+  }, [])
+
   const loadUsage = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/api/usage?uid=${encodeURIComponent(uid)}`)
+      const res = await fetch(`${API_URL}/api/usage`, { headers: authHeaders() })
+      if (res.status === 401) { endSession(); return }
       if (!res.ok) return
-      const data = await res.json() as { limit?: number; used?: Record<string, number>; extra?: { image?: number } }
-      if (data.used) setUsed(data.used)
+      const data = await res.json() as { limit?: number; used?: Record<string, number>; extra?: { image?: number }; imageUsed?: number }
+      if (data.used) setUsed({ ...data.used, ...(typeof data.imageUsed === 'number' ? { '@image': data.imageUsed } : {}) })
       if (data.limit) setDailyLimit(data.limit)
       if (data.extra?.image) setImageLimit(data.extra.image)
     } catch { /* usage is informational */ }
-  }, [uid])
+  }, [endSession])
 
   const loadModels = useCallback(async () => {
     try {
@@ -171,7 +192,28 @@ export default function MultiChatApp() {
   })
   // Fetch on mount; state is only set after the requests resolve.
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void loadModels(); void loadUsage() }, [loadModels, loadUsage])
+  useEffect(() => {
+    if (!authed) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadModels()
+    void loadUsage()
+  }, [authed, loadModels, loadUsage])
+  // A saved session is checked once so an expired one shows the sign-in screen instead of failing sends.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => {
+    if (!getToken()) return
+    let alive = true
+    void (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/auth/me`, { headers: authHeaders() })
+        if (res.status === 401) { if (alive) endSession(); return }
+        if (!res.ok) return
+        const data = await res.json() as { user?: Account }
+        if (alive && data.user) signedIn(data.user)
+      } catch { /* offline: keep the saved session */ }
+    })()
+    return () => { alive = false }
+  }, [endSession, signedIn])
   useEffect(() => { saveConversations(convs) }, [convs])
   useEffect(() => { saveProjects(projects) }, [projects])
   useEffect(() => { saveCurrent(currentId) }, [currentId])
@@ -221,22 +263,24 @@ export default function MultiChatApp() {
     patchTurn(convId, turnId, x => ({ ...x, drafts: { ...x.drafts, [modelId]: draft } }))
   }
 
-  async function callModel(modelId: string, messages: Msg[]): Promise<CallResult> {
+  async function callModel(modelId: string, messages: Msg[], turnId: string): Promise<CallResult> {
     const controller = new AbortController()
     aborters.current.add(controller)
     try {
       const res = await fetch(`${API_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid, model: modelId, messages }),
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ uid, model: modelId, messages, turn: turnId }),
         signal: controller.signal,
       })
+      if (res.status === 401) { endSession(); return { ok: false, error: t.sessionExpired, code: 'auth' } }
       const data = await res.json().catch(() => ({})) as {
         answer?: string; error?: string; ms?: number; code?: string; retryAfter?: number; remaining?: number; limit?: number
+        images?: GenImage[]
       }
       if (typeof data.remaining === 'number') {
         const limit = data.limit ?? dailyLimit
-        setUsed(prev => ({ ...prev, [modelId]: Math.max(0, limit - data.remaining!) }))
+        setUsed(prev => ({ ...prev, '*': Math.max(0, limit - data.remaining!) }))
       }
       if (!res.ok || !data.answer) {
         const wait = Number(data.retryAfter ?? res.headers.get('Retry-After')) || 0
@@ -244,7 +288,7 @@ export default function MultiChatApp() {
         let retryAt = wait > 0 ? nowMs() + wait * 1000 : undefined
         if (code === 'limit') {
           retryAt ??= nextUtcMidnight(nowMs())
-          setUsed(prev => ({ ...prev, [modelId]: dailyLimit }))
+          setUsed(prev => ({ ...prev, '*': dailyLimit }))
         }
         if (retryAt && (code === 'quota' || code === 'busy' || code === 'rate' || code === 'limit')) {
           const key = code === 'rate' ? '*' : modelId
@@ -253,7 +297,7 @@ export default function MultiChatApp() {
         }
         return { ok: false, error: data.error || '—', code, retryAt }
       }
-      return { ok: true, text: data.answer, ms: data.ms ?? 0 }
+      return { ok: true, text: data.answer, ms: data.ms ?? 0, ...(data.images?.length ? { images: data.images } : {}) }
     } catch (error) {
       if (controller.signal.aborted) return { ok: false, error: '—', code: 'aborted' }
       return { ok: false, error: error instanceof TypeError ? 'No connection' : (error instanceof Error ? error.message : 'Error') }
@@ -267,9 +311,10 @@ export default function MultiChatApp() {
     aborters.current.add(controller)
     try {
       const res = await fetch(`${API_URL}/api/image`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ uid, prompt: promptText, model: modelId }), signal: controller.signal,
       })
+      if (res.status === 401) { endSession(); return { ok: false, error: t.sessionExpired, code: 'auth' } }
       const data = await res.json().catch(() => ({})) as { image?: string; error?: string; code?: string; retryAfter?: number; remaining?: number; limit?: number }
       if (typeof data.remaining === 'number') {
         const limit = data.limit ?? imageLimit
@@ -306,8 +351,8 @@ export default function MultiChatApp() {
     if (targets.length === 1) {
       const id = targets[0]
       setAnswer(convId, turn.id, { status: 'loading', phase: 'drafting' })
-      const r = await callModel(id, [...history, question])
-      if (r.ok) setAnswer(convId, turn.id, { status: 'done', text: r.text, by: [id] })
+      const r = await callModel(id, [...history, question], turn.id)
+      if (r.ok) setAnswer(convId, turn.id, { status: 'done', text: r.text, by: [id], ...(r.images?.length ? { images: r.images } : {}) })
       else if (r.code !== 'aborted') setAnswer(convId, turn.id, { status: 'error', error: r.error, retryAt: r.retryAt })
       return
     }
@@ -315,7 +360,7 @@ export default function MultiChatApp() {
     setAnswer(convId, turn.id, { status: 'loading', phase: 'drafting' })
     const results = await Promise.all(targets.map(async id => {
       setDraft(convId, turn.id, id, { status: 'loading' })
-      const r = await callModel(id, [...history, question])
+      const r = await callModel(id, [...history, question], turn.id)
       if (r.ok) setDraft(convId, turn.id, id, { status: 'done', text: r.text, ms: r.ms })
       else setDraft(convId, turn.id, id, { status: 'error', error: r.error, retryAt: r.retryAt })
       return { id, r }
@@ -328,17 +373,20 @@ export default function MultiChatApp() {
       setAnswer(convId, turn.id, { status: 'error', error: first?.error ?? '—', retryAt: first?.retryAt })
       return
     }
+    // A picture drawn by any of the models belongs to the turn's answer.
+    const drawn = good.flatMap(g => g.r.images ?? [])
     if (good.length === 1) {
-      setAnswer(convId, turn.id, { status: 'done', text: good[0].r.text, by: [good[0].id] })
+      setAnswer(convId, turn.id, { status: 'done', text: good[0].r.text, by: [good[0].id], ...(drawn.length ? { images: drawn } : {}) })
       return
     }
 
     setAnswer(convId, turn.id, { status: 'loading', phase: 'merging' })
     const merge: Msg = { role: 'user', content: mergePrompt(turn.prompt, good.map(g => g.r.text), good.map(g => labelOf(g.id))) }
     for (const cand of pickSynthesizers(good.map(g => g.id))) {
-      const r = await callModel(cand, [merge])
+      const r = await callModel(cand, [merge], turn.id)
       if (r.ok) {
-        setAnswer(convId, turn.id, { status: 'done', text: r.text, mergedBy: cand, by: good.map(g => g.id) })
+        const all = drawn.concat(r.images ?? [])
+        setAnswer(convId, turn.id, { status: 'done', text: r.text, mergedBy: cand, by: good.map(g => g.id), ...(all.length ? { images: all } : {}) })
         return
       }
       if (r.code === 'aborted') return
@@ -346,7 +394,7 @@ export default function MultiChatApp() {
     // Every merge attempt failed: fall back to the best single draft.
     const order = pickSynthesizers(good.map(g => g.id))
     const best = good.find(g => g.id === order[0]) ?? good[0]
-    setAnswer(convId, turn.id, { status: 'done', text: best.r.text, by: [best.id] })
+    setAnswer(convId, turn.id, { status: 'done', text: best.r.text, by: [best.id], ...(drawn.length ? { images: drawn } : {}) })
   }
 
   function startTurn(convId: string, text: string, targets: string[], existing?: Turn, extra?: Pick<Turn, 'images' | 'kind'>) {
@@ -452,6 +500,11 @@ export default function MultiChatApp() {
   function toggleModel(id: string) {
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
   }
+  async function signOut() {
+    try { await fetch(`${API_URL}/api/auth/logout`, { method: 'POST', headers: authHeaders() }) } catch { /* best effort */ }
+    setDialog(null)
+    endSession()
+  }
   function flash(message: string) {
     setNotice(message)
     setTimeout(() => setNotice(''), 1800)
@@ -517,7 +570,7 @@ export default function MultiChatApp() {
     try {
       const audio = await blobToBase64(blob)
       const res = await fetch(`${API_URL}/api/transcribe`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, audio, lang }),
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ uid, audio, lang }),
       })
       const data = await res.json().catch(() => ({})) as { text?: string; error?: string }
       if (!res.ok || !data.text) { flash(data.error || t.micFailed); return }
@@ -547,6 +600,14 @@ export default function MultiChatApp() {
 
   if (!API_URL) {
     return <main className="mc-page" dir={dir} data-theme={theme}><div className="mc-notice">{t.apiMissing}</div></main>
+  }
+
+  if (!authed) {
+    return (
+      <main className="mc-page mc-auth-page" dir={dir} lang={lang} data-theme={theme}>
+        <AuthScreen lang={lang} onSignedIn={signedIn} />
+      </main>
+    )
   }
 
   const row = (c: Conversation) => (
@@ -590,7 +651,7 @@ export default function MultiChatApp() {
             <div className="mc-empty">
               <span className="mc-logo-glow"><img src={logo} alt="" className="mc-empty-logo" /></span>
               <h2>{t.appGreeting}</h2>
-              <span className="mc-pill"><i />{t.dailyPill(dailyLimit)}</span>
+              <span className="mc-pill"><i />{unlimited ? t.unlimitedPill : t.dailyPill(dailyLimit)}</span>
               {pendingProject && <span className="mc-pill accent">{t.inProject(projectOf(pendingProject)?.name ?? '')}</span>}
               <p>{t.homeHint}</p>
               <div className="mc-suggest">
@@ -635,20 +696,23 @@ export default function MultiChatApp() {
                   )}
                   {a.status === 'done' && (
                     <>
-                      {a.images
-                        ? <div className="mc-genimgs">{a.images.map(im => (
-                            <figure key={im.id}>
-                              <img className="mc-genimg" src={im.src} alt={turn.prompt} />
+                      {a.text
+                        ? <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text}</ReactMarkdown></div>
+                        : null}
+                      {a.images?.length
+                        ? <div className="mc-genimgs">{a.images.map((im, i) => (
+                            <figure key={`${im.id}-${i}`}>
+                              <img className="mc-genimg" src={im.src} alt={im.prompt ?? turn.prompt} />
                               <figcaption dir="ltr">{labelOf(im.id)} · <a href={im.src} download={`${APP_NAME}-${im.id.split('/').pop()}.jpg`}>{t.download}</a></figcaption>
                             </figure>
                           ))}</div>
-                        : <div className="mc-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>{a.text ?? ''}</ReactMarkdown></div>}
+                        : null}
                       <div className="mc-actions">
-                        {a.images
-                          ? null
-                          : <button type="button" onClick={() => void copyText(a.text ?? '')}><IconCopy />{t.copy}</button>}
+                        {a.text
+                          ? <button type="button" onClick={() => void copyText(a.text ?? '')}><IconCopy />{t.copy}</button>
+                          : null}
                         <button type="button" onClick={() => retry(turn)} disabled={busy}><IconRefresh />{t.regenerate}</button>
-                        {!a.images && <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>}
+                        {a.text && <button type="button" onClick={() => void shareText(a.text ?? '')}><IconShare />{t.share}</button>}
                       </div>
                     </>
                   )}
@@ -818,9 +882,15 @@ export default function MultiChatApp() {
             <button type="button" className={lang === 'ar' ? 'on' : ''} aria-pressed={lang === 'ar'} onClick={() => setLang('ar')}>العربية</button>
             <button type="button" className={lang === 'en' ? 'on' : ''} aria-pressed={lang === 'en'} onClick={() => setLang('en')}>English</button>
           </div>
+          <h3 className="mc-set-title">{t.account}</h3>
+          <div className="mc-about-row"><div>
+            <b dir="ltr">{account?.username ?? '—'}</b>
+            <div className="mc-muted">{unlimited ? t.unlimitedAccount : t.limitAccount(dailyLimit)}</div>
+          </div></div>
+          <button type="button" className="mc-btn danger-text wide" onClick={() => void signOut()}>{t.logout}</button>
           <h3 className="mc-set-title">{t.about}</h3>
           <div className="mc-about-row"><img src={logo} alt="" /><div><b>{APP_NAME}</b><div className="mc-muted">{t.version(CURRENT_BUILD)}</div></div></div>
-          <p className="mc-muted">{t.aboutText(models.length, dailyLimit)}</p>
+          <p className="mc-muted">{unlimited ? t.aboutTextUnlimited(models.length) : t.aboutText(models.length, dailyLimit)}</p>
         </Modal>
       )}
 
@@ -870,8 +940,8 @@ export default function MultiChatApp() {
                 </li>
                 {models.map(m => {
                   const until = blockedUntil(m.id)
-                  const left = Math.max(0, dailyLimit - (used[m.id] ?? 0))
-                  const out = until > now || left === 0
+                  const left = Math.max(0, dailyLimit - (used['*'] ?? 0))
+                  const out = until > now || (!unlimited && left === 0)
                   const returnAt = until > now ? until : nextUtcMidnight(now)
                   const on = selected.includes(m.id) && !out
                   return (
@@ -879,7 +949,7 @@ export default function MultiChatApp() {
                       <button type="button" className={`mc-row${out ? ' paused' : ''}`} disabled={out} aria-pressed={selected.includes(m.id)} onClick={() => toggleModel(m.id)}>
                         <span>
                           <b>{m.label}</b>
-                          <small>{out ? t.pausedUntil(formatWait(returnAt - now, lang), clockTime(returnAt, lang)) : `${lang === 'ar' ? (m.desc ?? m.maker) : m.maker} · ${t.left(left, dailyLimit)}`}</small>
+                          <small>{out ? t.pausedUntil(formatWait(returnAt - now, lang), clockTime(returnAt, lang)) : `${lang === 'ar' ? (m.desc ?? m.maker) : m.maker} · ${unlimited ? t.unlimitedShort : t.left(left, dailyLimit)}`}</small>
                         </span>
                         <span className={`mc-box${on ? ' on' : ''}`}>{on ? <IconCheck /> : null}</span>
                       </button>
