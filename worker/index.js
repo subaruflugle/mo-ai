@@ -23,6 +23,21 @@
 //   GET  /api/github/repos  (Bearer)                     -> { repos } (the account's own token)
 //   POST /api/github/confirm (Bearer) { id, approve }    -> runs the action the user approved
 //   POST /api/github/agent  (Bearer) { repo, branch, instruction, model, turn }
+//
+// Cloudflare connector, same rule: the account that authorizes owns the token.
+//   GET  /api/cloudflare/diag                            -> { oauthConfigured, credentials, ... } no secrets
+//   GET  /api/cloudflare/start ?state=                   -> 302 to dash.cloudflare.com/oauth2/auth
+//   GET  /api/cloudflare/callback ?code=&state=          -> exchanges the code, stores the token
+//   POST /api/cloudflare/start   (Bearer)                -> { url }
+//   GET  /api/cloudflare/status  (Bearer)                -> { connected, account, accountId, oauth }
+//   DELETE /api/cloudflare/token (Bearer)                -> { connected: false }
+//   GET  /api/cloudflare/resources (Bearer)              -> { workers, pages, kv }
+//   GET  /api/cloudflare/deploy/last?name= (Bearer)      -> last deployment of one Worker
+//   GET  /api/cloudflare/kv?namespace=&key= (Bearer)     -> one KV value
+//   POST /api/cloudflare/deploy  (Bearer) { name, code } -> { pending }  (needs confirmation)
+//   POST /api/cloudflare/pages   (Bearer) { name, branch }  -> { pending }  (create a Pages site)
+//   POST /api/cloudflare/kv      (Bearer) { namespace, key, value } -> { pending }
+//   POST /api/cloudflare/confirm (Bearer) { id, approve } -> runs the approved action
 //                          -> { answer, steps, model }: the assistant lists, reads and writes
 //                          files in that account's repository and commits the change with that
 //                          account's own token, so it only touches repos the token can see.
@@ -224,11 +239,19 @@ function ensureSchema(env) {
       env.DB.prepare('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS gh_pending (id TEXT PRIMARY KEY, username TEXT NOT NULL, repo TEXT NOT NULL, branch TEXT NOT NULL, act TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS gh_states (state TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL, redirect TEXT NOT NULL DEFAULT \'\')'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS cf_states (state TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL, redirect TEXT NOT NULL DEFAULT \'\')'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS cf_pending (id TEXT PRIMARY KEY, username TEXT NOT NULL, act TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL)'),
     ]).catch(function (e) { schemaReady = null; throw e; });
   }
   // Columns added after the first release.
   schemaReady = schemaReady.then(function (r) {
     return env.DB.prepare("ALTER TABLE connectors ADD COLUMN broken INTEGER NOT NULL DEFAULT 0").run()
+      .catch(function () { /* already there */ })
+      .then(function () { return r; });
+  });
+  // The chosen repository (or other per-connection settings) travels as JSON in meta.
+  schemaReady = schemaReady.then(function (r) {
+    return env.DB.prepare("ALTER TABLE connectors ADD COLUMN meta TEXT NOT NULL DEFAULT ''").run()
       .catch(function () { /* already there */ })
       .then(function () { return r; });
   });
@@ -665,6 +688,9 @@ const GH_PATH_RE = /^[A-Za-z0-9._\-\/ ]{1,300}$/;
 const GH_TOKEN_MIN = 20;
 // Anything that writes to his account waits for his tap first.
 const GH_WRITE_TOOLS = ['write', 'commit', 'repo_new', 'pr', 'run'];
+// When a call is refused for a missing permission, the app offers to approve it in one tap.
+const GH_SCOPE_WORKFLOW = { id: 'workflow', label: 'Workflow — تشغيل وتعديل GitHub Actions' };
+const GH_SCOPE_REPO = { id: 'repo', label: 'Contents — قراءة وكتابة الملفات في المستودع' };
 const GH_PENDING_MINUTES = 10;
 const GH_TOKEN_MAX = 300;
 const GH_NO_TOKEN = { error: 'اربط حساب جيت هاب بتاعك الأول من الإعدادات ← الموصلات.', code: 'nogithub' };
@@ -738,6 +764,19 @@ async function ghSaveToken(env, username, token, login) {
     'INSERT INTO connectors (username, kind, secret, keyid, login, created, updated, broken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0) ' +
     'ON CONFLICT(username, kind) DO UPDATE SET secret = ?3, keyid = ?4, login = ?5, updated = ?6, broken = 0'
   ).bind(username, 'github', sealed, mode, login, now).run();
+}
+
+// Per-connection settings that must survive closing the app: the repo he picked.
+async function ghLoadMeta(env, username, kind) {
+  const row = await env.DB.prepare('SELECT meta FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(username, kind).first();
+  if (!row || !row.meta) return {};
+  try { const m = JSON.parse(row.meta); return m && typeof m === 'object' ? m : {}; } catch (e) { return {}; }
+}
+
+async function ghSaveMeta(env, username, kind, meta) {
+  await env.DB.prepare('UPDATE connectors SET meta = ?3 WHERE username = ?1 AND kind = ?2')
+    .bind(username, kind, JSON.stringify(meta || {})).run();
 }
 
 // Returns { token, login } for this account, or null when nothing usable is stored.
@@ -1041,6 +1080,7 @@ function ghProposal(branch, act) {
 async function ghRunStep(env, token, repo, branch, act, steps, budget) {
   const fail = function (r) {
     if (r && r.status === 401) budget.unauthorized = true;
+    if (r && r.status === 403 && !budget.needScope) budget.needScope = GH_SCOPE_REPO;
     return ghWhy(r);
   };
   const tool = String(act.tool || '').toLowerCase();
@@ -1140,7 +1180,10 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
     const d = await gh(env, token, 'POST', '/repos/' + repo + '/actions/workflows/' + encodeURIComponent(wf) + '/dispatches', { ref: ref });
     if (!d.ok) {
       steps.push({ tool: 'run', path: wf, ok: false });
-      if (d.status === 403) return 'جيت هاب رفض التشغيل (403): التوكن محتاج صلاحية workflow. المستخدم لازم يفصل حساب جيت هاب من الإعدادات ويعيد الربط عشان ياخد الصلاحية.';
+      if (d.status === 403) {
+        budget.needScope = GH_SCOPE_WORKFLOW;
+        return 'جيت هاب رفض التشغيل (403): التوكن محتاج صلاحية workflow عشان يشغّل الـ Actions.';
+      }
       if (d.status === 404) return 'مفيش workflow بالاسم ده، أو مش مفعّل فيه workflow_dispatch.';
       if (d.status === 422) return 'جيت هاب رفض التشغيل (422): الفرع مش موجود، أو الـ workflow مش فيه workflow_dispatch.';
       return fail(d);
@@ -1366,14 +1409,33 @@ async function handleGhCallback(request, env) {
 async function handleGhStatus(request, env, user) {
   const row = await env.DB.prepare('SELECT login, updated, broken FROM connectors WHERE username = ?1 AND kind = ?2')
     .bind(user.username, 'github').first();
+  const meta = row ? await ghLoadMeta(env, user.username, 'github') : {};
   return json({
     connected: !!row,
     needsReconnect: !!(row && row.broken),
     login: row ? row.login : '',
+    repo: typeof meta.repo === 'string' ? meta.repo : '',
+    branch: typeof meta.branch === 'string' ? meta.branch : '',
     mode: ghKeyMode(env),
     oauth: ghOauthReady(env),
     updated: row ? row.updated : '',
   });
+}
+
+// The repo he picked stays picked: stored against the account, not the phone.
+async function handleGhSetRepo(request, env, user) {
+  const saved = await ghLoadToken(env, user.username);
+  if (!saved) return json(GH_NO_TOKEN, 400);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const repo = typeof body.repo === 'string' ? body.repo.trim() : '';
+  const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : 'main';
+  if (!ghRepoOk(repo)) return json({ error: 'اسم المستودع لازم يكون بالشكل owner/repo.' }, 400);
+  const meta = await ghLoadMeta(env, user.username, 'github');
+  meta.repo = repo;
+  meta.branch = branch;
+  await ghSaveMeta(env, user.username, 'github', meta);
+  return json({ repo: repo, branch: branch });
 }
 
 async function handleGhToken(request, env, user) {
@@ -1439,6 +1501,7 @@ async function handleGhConfirm(request, env, user) {
     repo: row.repo,
     branch: row.branch,
     reconnect: !!budget.unauthorized,
+    needScope: budget.needScope || null,
   });
 }
 
@@ -1521,6 +1584,7 @@ async function handleGhAgent(request, env, ctx, user) {
     repo: repo,
     branch: branch,
     reconnect: !!budget.unauthorized,
+    needScope: budget.needScope || null,
     ms: Date.now() - started,
     remaining: user.admin ? null : Math.max(0, MESSAGE_LIMIT - quota.count),
     limit: MESSAGE_LIMIT,
@@ -1562,6 +1626,541 @@ async function handleImageEdit(request, env, ctx, user) {
   return json({ error: 'تعذّر تعديل الصورة الآن. حاول مرة أخرى.', code: 'error', detail: String((last && last.message) || '') }, 502);
 }
 
+// --- Cloudflare connector -----------------------------------------------------
+// The account that authorizes owns the token: sealed with AES-256-GCM under CONNECTOR_KEY
+// and stored against the app account, exactly like GitHub. Cloudflare's self-managed OAuth
+// client is a server-side client, so the client secret stays in the Worker and the app only
+// ever receives a consent link. No token is ever pasted into the app.
+const CF_API = 'https://api.cloudflare.com/client/v4';
+const CF_AUTH_URL = 'https://dash.cloudflare.com/oauth2/auth';
+const CF_TOKEN_URL = 'https://dash.cloudflare.com/oauth2/token';
+const CF_STATE_MINUTES = 15;
+const CF_PENDING_MINUTES = 10;
+const CF_COMPAT = '2026-06-01';
+const CF_NAME_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const CF_CODE_MAX = 300000;       // one Worker script, characters
+const CF_KV_VALUE_MAX = 200000;   // one KV value through the confirmation card
+const CF_NO_TOKEN = { error: 'اربط حساب كلاودفلير بتاعك الأول من الإعدادات ← الموصلات.', code: 'nocloudflare' };
+// A refusal for a missing permission comes back with the permission named, so the app can
+// offer to re-run consent in one tap instead of telling him to reconnect by hand.
+const CF_SCOPE_WORKERS = { id: 'workers', label: 'Workers Scripts: Edit — نشر وتعديل الوركرز' };
+const CF_SCOPE_KV = { id: 'kv', label: 'Workers KV Storage: Edit — قراءة وكتابة KV' };
+const CF_SCOPE_PAGES = { id: 'pages', label: 'Cloudflare Pages: Edit — إنشاء وإدارة مواقع Pages' };
+function cfScopeFor(r, fallback) {
+  return r && r.status === 403 ? fallback : null;
+}
+
+function cfOauthReady(env) {
+  return typeof env.CLOUDFLARE_CLIENT_ID === 'string' && env.CLOUDFLARE_CLIENT_ID.trim().length > 5 &&
+    typeof env.CLOUDFLARE_CLIENT_SECRET === 'string' && env.CLOUDFLARE_CLIENT_SECRET.trim().length > 10;
+}
+
+function cfRedirectUri(request) {
+  return new URL(request.url).origin + '/api/cloudflare/callback';
+}
+
+// Scopes are the client's own configuration; only send them when the Worker is told to.
+function cfScopes(env) {
+  return typeof env.CLOUDFLARE_SCOPES === 'string' ? env.CLOUDFLARE_SCOPES.trim() : '';
+}
+
+function cfBasic(env) {
+  return btoa(env.CLOUDFLARE_CLIENT_ID.trim() + ':' + env.CLOUDFLARE_CLIENT_SECRET.trim());
+}
+
+// One place that talks to Cloudflare's token endpoint (code exchange and refresh).
+async function cfTokenRequest(env, params) {
+  try {
+    const res = await fetch(CF_TOKEN_URL, {
+      method: 'POST',
+      headers: { Authorization: 'Basic ' + cfBasic(env), 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams(params).toString(),
+    });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data: data };
+  } catch (e) {
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+// A bogus code tells the two failures apart without a real login: invalid_client means the
+// id and secret are not a pair, invalid_grant means they are fine and only the code was fake.
+async function cfCheckCredentials(env, request) {
+  if (!cfOauthReady(env)) return 'missing';
+  const probe = await cfTokenRequest(env, { grant_type: 'authorization_code', code: 'mo-ai-probe', redirect_uri: cfRedirectUri(request) });
+  const error = String((probe.data && probe.data.error) || '');
+  if (error === 'invalid_grant') return 'ok';
+  if (error === 'invalid_client' || probe.status === 401) return 'bad';
+  return 'unknown';
+}
+
+// Everything stored for this connection travels as one sealed JSON blob, so the connectors
+// table keeps its shape: { access, refresh, expires, accountId, accountName, scopes }.
+async function cfSave(env, username, info) {
+  const mode = ghKeyMode(env);
+  const sealed = await ghSeal(env, JSON.stringify(info), mode);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT INTO connectors (username, kind, secret, keyid, login, created, updated, broken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0) ' +
+    'ON CONFLICT(username, kind) DO UPDATE SET secret = ?3, keyid = ?4, login = ?5, updated = ?6, broken = 0'
+  ).bind(username, 'cloudflare', sealed, mode, info.accountName || info.accountId || '', now).run();
+}
+
+async function cfLoad(env, username) {
+  const row = await env.DB.prepare('SELECT secret, keyid, login FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(username, 'cloudflare').first();
+  if (!row) return null;
+  const raw = await ghUnseal(env, row.secret, row.keyid === 'secret' ? 'secret' : 'db');
+  if (!raw) return null;
+  try {
+    const info = JSON.parse(raw);
+    if (!info || typeof info.access !== 'string' || !info.access) return null;
+    if (!info.accountName && row.login) info.accountName = row.login;
+    return info;
+  } catch (e) { return null; }
+}
+
+async function cfMarkBroken(env, username, broken) {
+  try {
+    await env.DB.prepare('UPDATE connectors SET broken = ?3 WHERE username = ?1 AND kind = ?2')
+      .bind(username, 'cloudflare', broken ? 1 : 0).run();
+  } catch (e) { /* the message still tells the user */ }
+}
+
+// One Cloudflare call. A 401 is retried once after a refresh, because the token is short-lived.
+async function cfFetch(env, username, info, method, path, opts) {
+  const o = opts || {};
+  const send = async (token) => {
+    const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' };
+    if (o.headers) Object.assign(headers, o.headers);
+    const init = { method: method, headers: headers };
+    if (o.json !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(o.json); }
+    if (o.body !== undefined) { init.body = o.body; }
+    let res;
+    try {
+      res = await fetch(CF_API + path, init);
+    } catch (e) {
+      return { ok: false, status: 0, data: null, net: true, errors: [], message: '' };
+    }
+    if (o.raw) {
+      const text = await res.text().catch(() => '');
+      return { ok: res.ok, status: res.status, data: null, text: text, net: false, errors: [], message: '' };
+    }
+    const data = await res.json().catch(() => null);
+    return {
+      ok: res.ok && (!data || data.success !== false),
+      status: res.status,
+      data: data,
+      net: false,
+      errors: (data && Array.isArray(data.errors)) ? data.errors : [],
+      message: (data && Array.isArray(data.errors) && data.errors[0] && data.errors[0].message) || '',
+    };
+  };
+  let live = info;
+  if (live.expires && Date.now() > live.expires - 60000 && live.refresh) {
+    const r = await cfTokenRequest(env, { grant_type: 'refresh_token', refresh_token: live.refresh });
+    if (r.ok && r.data && typeof r.data.access_token === 'string') {
+      live = {
+        ...live,
+        access: r.data.access_token,
+        refresh: typeof r.data.refresh_token === 'string' ? r.data.refresh_token : live.refresh,
+        expires: Date.now() + Number(r.data.expires_in || 3600) * 1000,
+      };
+      try { await cfSave(env, username, live); } catch (e) { /* keep going with the fresh token */ }
+    }
+  }
+  let out = await send(live.access);
+  if (out.status === 401 && live.refresh) {
+    const r = await cfTokenRequest(env, { grant_type: 'refresh_token', refresh_token: live.refresh });
+    if (r.ok && r.data && typeof r.data.access_token === 'string') {
+      live = {
+        ...live,
+        access: r.data.access_token,
+        refresh: typeof r.data.refresh_token === 'string' ? r.data.refresh_token : live.refresh,
+        expires: Date.now() + Number(r.data.expires_in || 3600) * 1000,
+      };
+      try { await cfSave(env, username, live); } catch (e) { /* the retry decides */ }
+      out = await send(live.access);
+    }
+  }
+  if (out.status === 401) await cfMarkBroken(env, username, true);
+  return out;
+}
+
+// What the user can act on, instead of Cloudflare's raw error.
+function cfWhy(r) {
+  if (r.net) return 'مفيش اتصال بكلاودفلير دلوقتي. جرّب تاني.';
+  const msg = String(r.message || '');
+  if (r.status === 401) return 'كلاودفلير رفض التوكن. افصل الحساب من الإعدادات وأعد الربط.';
+  if (r.status === 403) {
+    return 'التوكن مالوش صلاحية كفاية على الحساب ده. لازم صلاحية Workers Scripts: Edit، ولو هتكتب KV يبقى Workers KV Storage: Edit كمان. افصل الحساب وأعد الربط بعد ما تضيفها في OAuth client.';
+  }
+  if (r.status === 404) return 'مش لاقي الحاجة دي على حسابك (404). اتأكد من الاسم وجرّب تاني.';
+  if (r.status === 413 || /too large/i.test(msg)) return 'الحجم أكبر من المسموح. صغّر الكود أو القيمة وجرّب تاني.';
+  if (r.status === 429) return 'طلبات كثيرة على كلاودفلير. استنى شوية وجرّب تاني.';
+  if (r.status >= 500) return 'كلاودفلير نفسه واقع دلوقتي (' + r.status + '). جرّب بعد شوية.';
+  return 'كلاودفلير رفض الطلب' + (r.status ? ' (' + r.status + ')' : '') + (msg ? ': ' + msg : '') + '.';
+}
+
+// The account id is not part of the token: read it from the accounts the token can see.
+async function cfPickAccount(env, info) {
+  const fixed = typeof env.CLOUDFLARE_ACCOUNT_ID === 'string' ? env.CLOUDFLARE_ACCOUNT_ID.trim() : '';
+  const r = await cfFetch(env, '', info, 'GET', '/accounts?per_page=50');
+  const list = (r.ok && r.data && Array.isArray(r.data.result)) ? r.data.result : [];
+  if (fixed) {
+    const hit = list.find(function (a) { return a && a.id === fixed; });
+    return { id: fixed, name: (hit && hit.name) || info.accountName || '' };
+  }
+  if (list.length > 0) return { id: list[0].id, name: list[0].name || '' };
+  return { id: info.accountId || '', name: info.accountName || '' };
+}
+
+function cfAccountId(info) {
+  return typeof info.accountId === 'string' ? info.accountId : '';
+}
+
+// Deploy: upload the module, then enable the workers.dev route, then read the script back.
+// Every step is asserted: a 2xx that Cloudflare marks unsuccessful is a failure here too.
+async function cfDeploy(env, username, info, name, code) {
+  const acc = cfAccountId(info);
+  if (!acc) return { error: 'مش عارف حساب كلاودفلير. افصل الحساب وأعد الربط.', code: 'noaccount' };
+  const meta = { main_module: 'worker.js', compatibility_date: CF_COMPAT };
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+  form.append('worker.js', new Blob([code], { type: 'application/javascript+module' }), 'worker.js');
+  const put = await cfFetch(env, username, info, 'PUT', '/accounts/' + acc + '/workers/scripts/' + encodeURIComponent(name), { body: form });
+  if (!put.ok) return { error: 'النشر فشل في خطوة الرفع: ' + cfWhy(put), needScope: cfScopeFor(put, CF_SCOPE_WORKERS) };
+  const uploaded = put.data && put.data.result ? put.data.result.id : '';
+  if (uploaded && uploaded !== name) return { error: 'كلاودفلير حفظ الوركر باسم تاني (' + uploaded + '). غيّر الاسم وجرّب.' };
+  const sub = await cfFetch(env, username, info, 'POST', '/accounts/' + acc + '/workers/scripts/' + encodeURIComponent(name) + '/subdomain', { json: { enabled: true, previews_enabled: false } });
+  if (!sub.ok) return { error: 'الكود اترفع بس تشغيل الرابط (workers.dev) فشل: ' + cfWhy(sub), needScope: cfScopeFor(sub, CF_SCOPE_WORKERS) };
+  const dom = await cfFetch(env, username, info, 'GET', '/accounts/' + acc + '/workers/subdomain');
+  const host = (dom.ok && dom.data && dom.data.result && dom.data.result.subdomain) ? dom.data.result.subdomain : '';
+  const url = host ? 'https://' + name + '.' + host + '.workers.dev' : '';
+  // Read it back: the script must exist under this name before we call it deployed.
+  const back = await cfFetch(env, username, info, 'GET', '/accounts/' + acc + '/workers/scripts/' + encodeURIComponent(name));
+  const backId = (back.ok && back.data && back.data.result) ? back.data.result.id : '';
+  if (backId !== name) return { error: 'الرفع رجع نجاح بس الوركر مش موجود بعد الرفع. جرّب تاني.' };
+  let live = '';
+  if (url) {
+    for (let i = 0; i < 3; i++) {
+      try {
+        const res = await fetch(url, { method: 'GET', headers: { 'User-Agent': 'mo-ai-connector' } });
+        live = String(res.status);
+        if (res.status < 500) break;
+      } catch (e) { live = ''; }
+      await new Promise(function (r) { setTimeout(r, 1200); });
+    }
+  }
+  return { ok: true, name: name, url: url, status: live };
+}
+
+async function cfKvWrite(env, username, info, namespace, key, value) {
+  const acc = cfAccountId(info);
+  if (!acc) return { error: 'مش عارف حساب كلاودفلير. افصل الحساب وأعد الربط.', code: 'noaccount' };
+  const path = '/accounts/' + acc + '/storage/kv/namespaces/' + encodeURIComponent(namespace) + '/values/' + encodeURIComponent(key);
+  const put = await cfFetch(env, username, info, 'PUT', path, { body: value, headers: { 'Content-Type': 'text/plain' } });
+  if (!put.ok) return { error: 'الكتابة في KV فشلت: ' + cfWhy(put), needScope: cfScopeFor(put, CF_SCOPE_KV) };
+  const back = await cfFetch(env, username, info, 'GET', path);
+  if (!back.ok) return { error: 'الكتابة رجعت نجاح بس القراءة فشلت: ' + cfWhy(back) };
+  return { ok: true, namespace: namespace, key: key, bytes: value.length };
+}
+
+async function handleCfDiag(request, env) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const wait = waitSeconds(ip);
+  if (wait) return json({ error: 'طلبات كثيرة خلال دقيقة.', code: 'rate', retryAfter: wait }, 429, wait);
+  const id = typeof env.CLOUDFLARE_CLIENT_ID === 'string' ? env.CLOUDFLARE_CLIENT_ID.trim() : '';
+  const secret = typeof env.CLOUDFLARE_CLIENT_SECRET === 'string' ? env.CLOUDFLARE_CLIENT_SECRET.trim() : '';
+  return json({
+    oauthConfigured: cfOauthReady(env),
+    clientId: id,
+    clientIdLength: id.length,
+    secretLength: secret.length,
+    credentials: await cfCheckCredentials(env, request),
+    redirectUri: cfRedirectUri(request),
+    scopes: cfScopes(env),
+    accountIdPinned: typeof env.CLOUDFLARE_ACCOUNT_ID === 'string' && env.CLOUDFLARE_ACCOUNT_ID.trim().length > 0,
+    connectorKey: ghKeyMode(env),
+  });
+}
+
+async function handleCfStartLink(request, env, user) {
+  if (!cfOauthReady(env)) return json({ error: 'OAuth مش مضبوط على السيرفر.', code: 'nooauth' }, 400);
+  if ((await cfCheckCredentials(env, request)) === 'bad') {
+    return json({ error: 'كلاودفلير رفض الـ client id أو الـ secret. لازم يتصححوا قبل الربط.', code: 'credentials' }, 400);
+  }
+  const state = randomHex(24);
+  const now = new Date();
+  const expires = new Date(now.getTime() + CF_STATE_MINUTES * 60000);
+  await env.DB.prepare('DELETE FROM cf_states WHERE expires < ?1').bind(now.toISOString()).run();
+  await env.DB.prepare('INSERT INTO cf_states (state, username, created, expires, redirect) VALUES (?1, ?2, ?3, ?4, ?5)')
+    .bind(state, user.username, now.toISOString(), expires.toISOString(), cfRedirectUri(request)).run();
+  return json({ url: new URL(request.url).origin + '/api/cloudflare/start?state=' + state });
+}
+
+async function handleCfStart(request, env) {
+  if (!cfOauthReady(env)) return ghPage('الربط مش مضبوط', 'السيرفر لسه محتاج إعدادات OAuth لكلاودفلير. جرّب تاني بعد شوية.', false);
+  const url = new URL(request.url);
+  const state = String(url.searchParams.get('state') || '');
+  const row = state ? await env.DB.prepare('SELECT username, expires, redirect FROM cf_states WHERE state = ?1').bind(state).first() : null;
+  if (!row || row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'افتح التطبيق تاني ودوس «ربط كلاودفلير» من جديد.', false);
+  if ((await cfCheckCredentials(env, request)) === 'bad') {
+    return ghPage('إعدادات كلاودفلير غلط', 'السيرفر عنده client id أو secret غلط، وكلاودفلير رافضهم. مفيش حاجة تتعمل من عندك: صاحب التطبيق لازم يصححهم. ارجع للتطبيق.', false);
+  }
+  const redirect = row.redirect || cfRedirectUri(request);
+  let target = CF_AUTH_URL + '?client_id=' + encodeURIComponent(env.CLOUDFLARE_CLIENT_ID.trim()) +
+    '&redirect_uri=' + encodeURIComponent(redirect) + '&response_type=code&state=' + encodeURIComponent(state);
+  const scopes = cfScopes(env);
+  if (scopes) target += '&scope=' + encodeURIComponent(scopes);
+  return new Response(null, { status: 302, headers: { Location: target, 'Cache-Control': 'no-store' } });
+}
+
+async function handleCfCallback(request, env) {
+  const url = new URL(request.url);
+  const state = String(url.searchParams.get('state') || '');
+  const code = String(url.searchParams.get('code') || '');
+  const err = String(url.searchParams.get('error') || '');
+  if (err) {
+    const why = err === 'access_denied'
+      ? 'انت لغيت الموافقة على كلاودفلير. لو عايز تربط، ارجع للتطبيق ودوس «ربط كلاودفلير» تاني.'
+      : 'كلاودفلير رجّع خطأ: ' + err + '. ارجع للتطبيق وجرّب تاني.';
+    return ghPage('الربط مكملش', why, false);
+  }
+  if (!state || !code) return ghPage('الربط مكملش', 'كلاودفلير رجّع بدون كود. افتح التطبيق وجرّب تاني.', false);
+  const row = await env.DB.prepare('SELECT username, expires, redirect FROM cf_states WHERE state = ?1').bind(state).first();
+  if (!row) return ghPage('الرابط انتهى', 'الرابط ده مستخدم قبل كده أو انتهت صلاحيته. ابدأ الربط من التطبيق تاني.', false);
+  await env.DB.prepare('DELETE FROM cf_states WHERE state = ?1').bind(state).run();
+  if (row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'خد وقتك أطول من اللازم. ابدأ الربط من التطبيق تاني.', false);
+  const tok = await cfTokenRequest(env, { grant_type: 'authorization_code', code: code, redirect_uri: (row && row.redirect) || cfRedirectUri(request) });
+  if (!tok.ok || !tok.data || typeof tok.data.access_token !== 'string') {
+    const d = String((tok.data && tok.data.error_description) || (tok.data && tok.data.error) || '');
+    return ghPage('الربط مكملش', 'كلاودفلير رفض تبادل الكود' + (d ? ' (' + d + ')' : '') + '. جرّب تاني من التطبيق.', false);
+  }
+  const info = {
+    access: tok.data.access_token,
+    refresh: typeof tok.data.refresh_token === 'string' ? tok.data.refresh_token : '',
+    expires: Date.now() + Number(tok.data.expires_in || 3600) * 1000,
+    accountId: '',
+    accountName: '',
+    scopes: typeof tok.data.scope === 'string' ? tok.data.scope : cfScopes(env),
+  };
+  const acc = await cfPickAccount(env, info);
+  info.accountId = acc.id || '';
+  info.accountName = acc.name || '';
+  try {
+    await cfSave(env, row.username, info);
+  } catch (e) {
+    return ghPage('الربط مكملش', 'السيرفر مقدرش يحفظ التوكن. جرّب تاني بعد شوية.', false);
+  }
+  const line = info.accountName ? ('الحساب: ' + info.accountName + '. ') : '';
+  return ghPage('تم ربط كلاودفلير', line + 'ارجع للتطبيق دلوقتي: دوس زر الرجوع في التلفون، وهتلاقي الحساب متصل. الصفحة دي مش محتاجة أي حاجة تانية.', true);
+}
+
+async function handleCfStatus(request, env, user) {
+  const row = await env.DB.prepare('SELECT login, updated, broken FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(user.username, 'cloudflare').first();
+  const info = row ? await cfLoad(env, user.username) : null;
+  return json({
+    connected: !!(row && info),
+    needsReconnect: !!(row && row.broken),
+    account: row ? row.login : '',
+    accountId: info ? (info.accountId || '') : '',
+    scopes: info ? (info.scopes || '') : '',
+    oauth: cfOauthReady(env),
+    mode: ghKeyMode(env),
+    updated: row ? row.updated : '',
+  });
+}
+
+async function handleCfDisconnect(request, env, user) {
+  await env.DB.prepare('DELETE FROM connectors WHERE username = ?1 AND kind = ?2').bind(user.username, 'cloudflare').run();
+  const row = await env.DB.prepare('SELECT login FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(user.username, 'cloudflare').first();
+  return json({ connected: !!row, account: row ? row.login : '' });
+}
+
+// Workers, Pages projects and KV namespaces in one round trip for the connector screen.
+async function handleCfResources(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  const acc = cfAccountId(info);
+  if (!acc) return json({ error: 'مش عارف حساب كلاودفلير. افصل الحساب وأعد الربط.', code: 'noaccount' }, 400);
+  const workers = await cfFetch(env, user.username, info, 'GET', '/accounts/' + acc + '/workers/scripts');
+  if (!workers.ok) return json({ error: cfWhy(workers), code: 'cloudflare', needScope: cfScopeFor(workers, CF_SCOPE_WORKERS) }, 502);
+  const pages = await cfFetch(env, user.username, info, 'GET', '/accounts/' + acc + '/pages/projects');
+  const kv = await cfFetch(env, user.username, info, 'GET', '/accounts/' + acc + '/storage/kv/namespaces?per_page=50');
+  const list = (workers.data && Array.isArray(workers.data.result)) ? workers.data.result : [];
+  return json({
+    connected: true,
+    account: info.accountName || '',
+    accountId: acc,
+    workers: list.map(function (w) { return { name: w.id, modified: w.modified_on || '', created: w.created_on || '' }; }),
+    pages: ((pages.ok && pages.data && Array.isArray(pages.data.result)) ? pages.data.result : []).map(function (p) {
+      return { name: p.name, domain: p.subdomain || '', updated: p.latest_deployment && p.latest_deployment.created_on ? p.latest_deployment.created_on : '' };
+    }),
+    pagesError: pages.ok ? '' : cfWhy(pages),
+    pagesNeedScope: pages.ok ? null : cfScopeFor(pages, CF_SCOPE_PAGES),
+    kv: ((kv.ok && kv.data && Array.isArray(kv.data.result)) ? kv.data.result : []).map(function (n) { return { id: n.id, title: n.title || '' }; }),
+    kvError: kv.ok ? '' : cfWhy(kv),
+  });
+}
+
+// Last deploy of one Worker: version id, when, and who.
+async function handleCfLastDeploy(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  const acc = cfAccountId(info);
+  if (!acc) return json({ error: 'مش عارف حساب كلاودفلير. افصل الحساب وأعد الربط.', code: 'noaccount' }, 400);
+  const name = String(new URL(request.url).searchParams.get('name') || '');
+  if (!CF_NAME_RE.test(name)) return json({ error: 'اسم الوركر مش صح.' }, 400);
+  const r = await cfFetch(env, user.username, info, 'GET', '/accounts/' + acc + '/workers/scripts/' + encodeURIComponent(name) + '/deployments');
+  if (!r.ok) return json({ error: cfWhy(r), code: 'cloudflare', needScope: cfScopeFor(r, CF_SCOPE_WORKERS) }, 502);
+  const list = (r.data && Array.isArray(r.data.result)) ? r.data.result : [];
+  if (list.length === 0) return json({ connected: true, name: name, deploy: null });
+  const d = list[0] || {};
+  return json({
+    connected: true,
+    name: name,
+    deploy: {
+      id: d.id || '',
+      created: d.created_on || '',
+      source: d.source || '',
+      author: (d.author_email || (d.annotations && d.annotations['workers/triggered_by']) || ''),
+      message: (d.annotations && d.annotations['workers/message']) || '',
+      versions: Array.isArray(d.versions) ? d.versions.length : 0,
+    },
+  });
+}
+
+// Reads are free; the two writes below only queue a request the user has to approve.
+async function handleCfKvRead(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  const acc = cfAccountId(info);
+  const q = new URL(request.url).searchParams;
+  const namespace = String(q.get('namespace') || '');
+  const key = String(q.get('key') || '');
+  if (!namespace || !key) return json({ error: 'اختار الـ namespace واكتب المفتاح.' }, 400);
+  const r = await cfFetch(env, user.username, info, 'GET', '/accounts/' + acc + '/storage/kv/namespaces/' + encodeURIComponent(namespace) + '/values/' + encodeURIComponent(key), { raw: true });
+  if (r.status === 404) return json({ connected: true, found: false, value: '' });
+  if (!r.ok) return json({ error: cfWhy(r), code: 'cloudflare', needScope: cfScopeFor(r, CF_SCOPE_KV) }, 502);
+  const value = String(r.text || '');
+  return json({ connected: true, found: true, value: value.length > 4000 ? value.slice(0, 4000) : value, bytes: value.length });
+}
+
+async function cfQueue(env, username, act, title, detail) {
+  const now = new Date();
+  const id = randomHex(16);
+  const expires = new Date(now.getTime() + CF_PENDING_MINUTES * 60000);
+  await env.DB.prepare('DELETE FROM cf_pending WHERE expires < ?1').bind(now.toISOString()).run();
+  await env.DB.prepare('INSERT INTO cf_pending (id, username, act, created, expires) VALUES (?1, ?2, ?3, ?4, ?5)')
+    .bind(id, username, JSON.stringify(act), now.toISOString(), expires.toISOString()).run();
+  return json({ pending: { id: id, title: title, detail: detail } });
+}
+
+async function handleCfDeployRequest(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const name = typeof body.name === 'string' ? body.name.trim().toLowerCase() : '';
+  const code = typeof body.code === 'string' ? body.code : '';
+  if (!CF_NAME_RE.test(name)) return json({ error: 'اسم الوركر لازم حروف إنجليزي صغيرة وأرقام وشرطات، ويبدأ بحرف أو رقم.' }, 400);
+  if (code.trim().length < 20) return json({ error: 'الكود فاضي أو قصير جدًا.' }, 400);
+  if (code.length > CF_CODE_MAX) return json({ error: 'الكود أطول من المسموح (' + CF_CODE_MAX + ' حرف).' }, 400);
+  return await cfQueue(env, user.username, { action: 'deploy', name: name, code: code },
+    'نشر وركر: ' + name, 'الكود هيتحفظ على حسابك كنسخة جديدة، والرابط على workers.dev هيتشغّل.');
+}
+
+// A site of his own: one Pages project, named by him, behind the approval card.
+async function cfCreatePages(env, username, info, name, branch) {
+  const acc = cfAccountId(info);
+  if (!acc) return { error: 'مش عارف حساب كلاودفلير. افصل الحساب وأعد الربط.', code: 'noaccount' };
+  const made = await cfFetch(env, username, info, 'POST', '/accounts/' + acc + '/pages/projects', { json: { name: name, production_branch: branch } });
+  if (!made.ok) return { error: 'إنشاء موقع Pages فشل: ' + cfWhy(made), needScope: cfScopeFor(made, CF_SCOPE_PAGES) };
+  const result = made.data && made.data.result && !Array.isArray(made.data.result) ? made.data.result : null;
+  const got = result && typeof result.name === 'string' ? result.name : '';
+  if (got !== name) return { error: 'كلاودفلير رجع نجاح بس الموقع مش موجود بالاسم ده. جرّب تاني.' };
+  const sub = result && typeof result.subdomain === 'string' && result.subdomain ? result.subdomain : name + '.pages.dev';
+  return { ok: true, name: name, url: 'https://' + sub };
+}
+
+async function handleCfPagesRequest(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const name = typeof body.name === 'string' ? body.name.trim().toLowerCase() : '';
+  const branch = typeof body.branch === 'string' && body.branch.trim() ? body.branch.trim() : 'main';
+  if (!CF_NAME_RE.test(name)) return json({ error: 'اسم الموقع لازم حروف إنجليزي صغيرة وأرقام وشرطات، ويبدأ بحرف أو رقم.' }, 400);
+  return await cfQueue(env, user.username, { action: 'pages_create', name: name, branch: branch },
+    'موقع Pages جديد: ' + name, 'المشروع هيتعمل على حسابك، وهيكون على ' + name + '.pages.dev.');
+}
+
+async function handleCfKvWriteRequest(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const namespace = typeof body.namespace === 'string' ? body.namespace.trim() : '';
+  const key = typeof body.key === 'string' ? body.key : '';
+  const value = typeof body.value === 'string' ? body.value : '';
+  if (!namespace) return json({ error: 'اختار الـ namespace الأول.' }, 400);
+  if (!key || key.length > 512) return json({ error: 'اكتب مفتاح (أقل من 512 حرف).' }, 400);
+  if (value.length > CF_KV_VALUE_MAX) return json({ error: 'القيمة أطول من المسموح (' + CF_KV_VALUE_MAX + ' حرف).' }, 400);
+  return await cfQueue(env, user.username, { action: 'kv_write', namespace: namespace, key: key, value: value },
+    'كتابة في KV: ' + key, 'القيمة هتتكتب في الـ namespace اللي اخترته، والقراءة بعدها هتأكد إنها وصلت.');
+}
+
+// Runs the one action the user approved, and nothing else.
+async function handleCfConfirm(request, env, user) {
+  const info = await cfLoad(env, user.username);
+  if (!info) return json(CF_NO_TOKEN, 400);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const id = String(body.id || '');
+  if (!/^[a-f0-9]{8,64}$/i.test(id)) return json({ error: 'طلب غير صالح.' }, 400);
+  const row = await env.DB.prepare('SELECT act, expires FROM cf_pending WHERE id = ?1 AND username = ?2').bind(id, user.username).first();
+  if (!row) return json({ error: 'الطلب ده انتهى أو اتنفّذ قبل كده. اطلبه من جديد.', code: 'pending' }, 400);
+  await env.DB.prepare('DELETE FROM cf_pending WHERE id = ?1').bind(id).run();
+  if (body.approve === false) return json({ answer: 'تمام، ملغيت العملية. مفيش حاجة اتغيرت على حسابك.', steps: [] });
+  if (row.expires <= new Date().toISOString()) return json({ error: 'الطلب قديم (أكتر من ' + CF_PENDING_MINUTES + ' دقايق). اطلبه من جديد.', code: 'pending' }, 400);
+  let act;
+  try { act = JSON.parse(row.act); } catch (e) { return json({ error: 'طلب غير صالح.' }, 400); }
+  if (act.action === 'deploy') {
+    const out = await cfDeploy(env, user.username, info, act.name, act.code);
+    if (out.error) return json({ error: out.error, code: 'cloudflare', needScope: out.needScope || null }, 502);
+    const n = Number(out.status || 0);
+    const status = n >= 200 && n < 400
+      ? ' الرابط شغال (' + n + ').'
+      : n ? ' الرابط لسه بينتشر — جرّب تفتحه بعد دقيقة.' : ' الرابط لسه بينتشر — جرّب تفتحه بعد دقيقة.';
+    return json({
+      answer: 'اتنشر وركر اسمه ' + out.name + '.' + (out.url ? ' العنوان: ' + out.url : '') + status,
+      steps: [{ tool: 'deploy', title: out.name, detail: out.url || '' }],
+      url: out.url || '',
+    });
+  }
+  if (act.action === 'pages_create') {
+    const out = await cfCreatePages(env, user.username, info, act.name, act.branch || 'main');
+    if (out.error) return json({ error: out.error, code: 'cloudflare', needScope: out.needScope || null }, 502);
+    return json({
+      answer: 'اتعمل موقع Pages اسمه ' + out.name + '. العنوان: ' + out.url,
+      steps: [{ tool: 'pages_create', title: out.name, detail: out.url }],
+      url: out.url,
+    });
+  }
+  if (act.action === 'kv_write') {
+    const out = await cfKvWrite(env, user.username, info, act.namespace, act.key, act.value);
+    if (out.error) return json({ error: out.error, code: 'cloudflare', needScope: out.needScope || null }, 502);
+    return json({
+      answer: 'اتكتبت القيمة في KV تحت المفتاح ' + out.key + ' (' + out.bytes + ' حرف)، وقرأتها تاني بعد الكتابة ووصلت زي ما هي.',
+      steps: [{ tool: 'kv_write', title: out.key, detail: out.namespace }],
+    });
+  }
+  return json({ error: 'طلب غير معروف.', code: 'pending' }, 400);
+}
+
 export default {
   async fetch(request, env, ctx) {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -1575,6 +2174,10 @@ export default {
       if (url.pathname === '/api/github/diag' && request.method === 'GET') { await ensureSchema(env); return await handleGhDiag(request, env); }
       if (url.pathname === '/api/github/start' && request.method === 'GET') { await ensureSchema(env); return await handleGhStart(request, env); }
       if (url.pathname === '/api/github/callback' && request.method === 'GET') { await ensureSchema(env); return await handleGhCallback(request, env); }
+      // Cloudflare OAuth: same shape as GitHub, the state value carries the account.
+      if (url.pathname === '/api/cloudflare/diag' && request.method === 'GET') { await ensureSchema(env); return await handleCfDiag(request, env); }
+      if (url.pathname === '/api/cloudflare/start' && request.method === 'GET') { await ensureSchema(env); return await handleCfStart(request, env); }
+      if (url.pathname === '/api/cloudflare/callback' && request.method === 'GET') { await ensureSchema(env); return await handleCfCallback(request, env); }
       if (url.pathname === '/api/auth/signup' && request.method === 'POST') { await ensureSchema(env); return await handleSignup(request, env); }
       if (url.pathname === '/api/auth/login' && request.method === 'POST') { await ensureSchema(env); return await handleLogin(request, env); }
       if (url.pathname === '/') return new Response('ok', { headers: CORS });
@@ -1605,6 +2208,17 @@ export default {
         if (url.pathname === '/api/github/repos' && request.method === 'GET') return await handleGhRepos(request, env, user);
         if (url.pathname === '/api/github/agent' && request.method === 'POST') return await handleGhAgent(request, env, ctx, user);
         if (url.pathname === '/api/github/confirm' && request.method === 'POST') return await handleGhConfirm(request, env, user);
+        if (url.pathname === '/api/github/repo' && request.method === 'POST') return await handleGhSetRepo(request, env, user);
+        if (url.pathname === '/api/cloudflare/status' && request.method === 'GET') return await handleCfStatus(request, env, user);
+        if (url.pathname === '/api/cloudflare/start' && request.method === 'POST') return await handleCfStartLink(request, env, user);
+        if (url.pathname === '/api/cloudflare/token' && request.method === 'DELETE') return await handleCfDisconnect(request, env, user);
+        if (url.pathname === '/api/cloudflare/resources' && request.method === 'GET') return await handleCfResources(request, env, user);
+        if (url.pathname === '/api/cloudflare/deploy/last' && request.method === 'GET') return await handleCfLastDeploy(request, env, user);
+        if (url.pathname === '/api/cloudflare/kv' && request.method === 'GET') return await handleCfKvRead(request, env, user);
+        if (url.pathname === '/api/cloudflare/kv' && request.method === 'POST') return await handleCfKvWriteRequest(request, env, user);
+        if (url.pathname === '/api/cloudflare/deploy' && request.method === 'POST') return await handleCfDeployRequest(request, env, user);
+        if (url.pathname === '/api/cloudflare/pages' && request.method === 'POST') return await handleCfPagesRequest(request, env, user);
+        if (url.pathname === '/api/cloudflare/confirm' && request.method === 'POST') return await handleCfConfirm(request, env, user);
         return json({ error: 'غير موجود.' }, 404);
       }
     } catch (e) {

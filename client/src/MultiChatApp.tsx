@@ -5,7 +5,7 @@ import remarkGfm from 'remark-gfm'
 import { APP_NAME, GITHUB_REPO } from './lib/app-config'
 import { CURRENT_BUILD } from './lib/updater'
 import logo from './assets/logo.png'
-import type { Answer, Conversation, Draft, GhRepo, GhStatus, GhStep, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
+import type { CfStatus, Answer, Conversation, Draft, GhRepo, GhStatus, GhStep, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
 import { clampWords, clockTime, countWords, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
 import { MAX_MESSAGE_WORDS, STRINGS } from './chat/i18n'
 import type { Lang } from './chat/i18n'
@@ -16,6 +16,7 @@ import {
 import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
 import AuthScreen from './AuthScreen'
 import { authHeaders, currentAccount, getToken, signOutLocal, storeAccount } from './lib/auth'
+import CloudflareCard from './CloudflareCard'
 import type { Account } from './lib/auth'
 import {
   IconArrowUp, IconAsk, IconBulb, IconChat, IconCheck, IconClose, IconCode, IconCopy, IconEdit, IconFolder, IconGear,
@@ -108,6 +109,9 @@ export default function MultiChatApp() {
   const [ghStatus, setGhStatus] = useState<GhStatus | null>(null)
   const [ghRepos, setGhRepos] = useState<GhRepo[]>([])
   const [ghBusy, setGhBusy] = useState(false)
+  const [cfStatus, setCfStatus] = useState<CfStatus | null>(null)
+  const [cfBusy, setCfBusy] = useState(false)
+  const [scopeNeed, setScopeNeed] = useState<{ provider: 'github' | 'cloudflare'; label: string } | null>(null)
   const ghConnectedRef = useRef(false)
   const [authed, setAuthed] = useState<boolean>(() => !!getToken())
   const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
@@ -237,6 +241,19 @@ export default function MultiChatApp() {
       if (!res.ok) return null
       const data = await res.json() as GhStatus
       setGhStatus(data)
+      // The repo he picked lives on the server now: a fresh phone picks up where he left off.
+      setGh(g => (!g.repo && data.repo ? { ...g, repo: data.repo, branch: data.branch || g.branch } : g))
+      return data
+    } catch { return null }
+  }, [])
+
+  // The Cloudflare connection is server-owned too: the row and the card read the same value.
+  const refreshCfStatus = useCallback(async (): Promise<CfStatus | null> => {
+    try {
+      const res = await fetch(`${API_URL}/api/cloudflare/status`, { headers: authHeaders() })
+      if (!res.ok) return null
+      const data = await res.json() as CfStatus
+      setCfStatus(data)
       return data
     } catch { return null }
   }, [])
@@ -250,16 +267,18 @@ export default function MultiChatApp() {
       void refreshGhStatus().then(data => {
         if (data?.connected && !was) flash(t.ghConnectedAs(data.login ?? ''))
       })
+      void refreshCfStatus()
     }, 5000)
     return () => clearInterval(id)
-  }, [authed, account, dialog, t, refreshGhStatus])
+  }, [authed, account, dialog, t, refreshGhStatus, refreshCfStatus])
 
   // Each account has its own GitHub connection: the app only asks whether this one is connected.
   useEffect(() => {
     if (!authed || !account) return
     // eslint-disable-next-line react-hooks/set-state-in-effect -- first read of a server-owned value
     void refreshGhStatus()
-  }, [authed, account, refreshGhStatus])
+    void refreshCfStatus()
+  }, [authed, account, refreshGhStatus, refreshCfStatus])
   useEffect(() => {
     const timer = setInterval(() => setNow(nowMs()), 30_000)
     return () => clearInterval(timer)
@@ -383,8 +402,10 @@ export default function MultiChatApp() {
       if (res.status === 401) { endSession(); return { ok: false, error: t.sessionExpired, code: 'auth' } }
       const data = await res.json().catch(() => ({})) as {
         answer?: string; steps?: GhStep[]; error?: string; code?: string; retryAfter?: number; ms?: number; remaining?: number; limit?: number; reconnect?: boolean
+        needScope?: { id?: string; label?: string } | null
         pending?: { id: string; tool: string; title: string; detail: string }
       }
+      if (data.needScope?.label) setScopeNeed({ provider: 'github', label: data.needScope.label })
       if (data.code === 'nogithub') setGhStatus(prev => ({ ...(prev ?? { connected: false }), connected: false }))
       else if (data.reconnect) setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true, needsReconnect: true }))
       if (typeof data.remaining === 'number') {
@@ -599,6 +620,28 @@ export default function MultiChatApp() {
       window.location.href = data.url
     } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
   }
+  // Saving the pick is what makes it survive the next app launch.
+  async function saveGhRepo(repo: string, branch: string) {
+    if (!repo) return
+    try {
+      await fetch(`${API_URL}/api/github/repo`, {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ repo, branch }),
+      })
+    } catch { /* the picker still works for this session */ }
+  }
+
+  async function connectCf() {
+    if (cfBusy) return
+    setCfBusy(true)
+    try {
+      const res = await fetch(`${API_URL}/api/cloudflare/start`, { method: 'POST', headers: authHeaders() })
+      const data = await res.json().catch(() => ({})) as { url?: string; error?: string }
+      if (!res.ok || !data.url) { flash(data.error || t.ghSaveFailed); return }
+      window.location.href = data.url
+    } catch { flash(t.ghSaveFailed) } finally { setCfBusy(false) }
+  }
+
   async function disconnectGh() {
     if (ghBusy) return
     setGhBusy(true)
@@ -624,8 +667,9 @@ export default function MultiChatApp() {
       const res = await fetch(`${API_URL}/api/github/confirm`, {
         method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ id: p.id, approve: approve }),
       })
-      const data = await res.json().catch(() => ({})) as { answer?: string; steps?: GhStep[]; error?: string; reconnect?: boolean }
+      const data = await res.json().catch(() => ({})) as { answer?: string; steps?: GhStep[]; error?: string; reconnect?: boolean; needScope?: { id?: string; label?: string } | null }
       if (data.reconnect) setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true, needsReconnect: true }))
+      if (data.needScope?.label) setScopeNeed({ provider: 'github', label: data.needScope.label })
       if (!res.ok || !data.answer) {
         patchTurn(convId, turn.id, x => ({ ...x, answer: { status: 'error', error: data.error || t.ghSaveFailed } }))
         return
@@ -730,6 +774,10 @@ export default function MultiChatApp() {
 
   const wordCount = countWords(prompt)
   const ghOn = gh.on && !!ghStatus?.connected && !imageMode
+  // The row shows the account and the repo that stays picked.
+  const ghRowLine = ghStatus?.connected
+    ? [ghStatus.login ? '@' + ghStatus.login : '', gh.repo].filter(Boolean).join(' · ')
+    : t.ghNotConnected
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.includes(id))
   const imageChip = imageSelected.length === 0 ? t.pickModel : imageSelected.length === 1 ? labelOf(imageSelected[0]) : `${labelOf(imageSelected[0])} +${imageSelected.length - 1}`
@@ -1089,44 +1137,46 @@ export default function MultiChatApp() {
                 <span className="mc-conn-ic"><IconCode /></span>
                 <span>
                   <b>{t.connGithub}</b>
-                  <small dir="auto">{ghStatus?.connected ? (ghStatus.login ? '@' + ghStatus.login : t.connReady) : t.ghNotConnected}</small>
+                  <small dir="auto">{ghRowLine}</small>
                 </span>
-                <em>{ghStatus?.connected ? (ghStatus.needsReconnect ? t.ghReconnectShort : t.connReady) : t.ghOffShort}</em>
+                {ghStatus?.connected && !ghStatus.needsReconnect ? (
+                  <em className="mc-conn-on">{t.connReady}</em>
+                ) : (
+                  <button type="button" className="mc-btn primary mc-conn-btn" disabled={ghBusy || !ghStatus} onClick={() => void connectOauth()}>
+                    {ghStatus?.needsReconnect ? t.ghReconnectShort : t.connLink}
+                  </button>
+                )}
               </li>
-              {[t.connCloudflare, t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
+              <li className={cfStatus?.connected ? 'on' : ''}>
+                <span className="mc-conn-ic"><IconSparkle /></span>
+                <span>
+                  <b>{t.connCloudflare}</b>
+                  <small dir="auto">{cfStatus?.connected ? (cfStatus.account || t.connReady) : t.cfNotConnected}</small>
+                </span>
+                {cfStatus?.connected && !cfStatus.needsReconnect ? (
+                  <em className="mc-conn-on">{t.connReady}</em>
+                ) : (
+                  <button type="button" className="mc-btn primary mc-conn-btn" disabled={cfBusy || !cfStatus} onClick={() => void connectCf()}>
+                    {cfStatus?.needsReconnect ? t.ghReconnectShort : t.connLink}
+                  </button>
+                )}
+              </li>
+              {[t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
                 <li key={name}><span className="mc-conn-ic"><IconPlus /></span><span><b>{name}</b></span><em>{t.connSoon}</em></li>
               ))}
             </ul>
             <p className="mc-muted">{t.ghSoonHint}</p>
-            {!ghStatus?.connected && ghStatus && (
-              ghStatus.oauth ? (
-                <div className="mc-howto">
-                  <p className="mc-muted mc-small">{t.ghOauthHint}</p>
-                  <button type="button" className="mc-btn primary wide" disabled={ghBusy} onClick={() => void connectOauth()}>
-                    {ghBusy ? t.ghLoadingRepos : t.ghConnectOauth}
-                  </button>
-                </div>
-              ) : (
-                <p className="mc-muted mc-small">{t.ghServerNoOauth}</p>
-              )
-            )}
-            {ghStatus?.connected && ghStatus.needsReconnect && (
-              <p className="mc-note-bad">{t.ghNeedsReconnect}</p>
-            )}
-            {ghStatus?.connected && ghStatus.needsReconnect && (
-              <button type="button" className="mc-btn primary wide" disabled={ghBusy} onClick={() => void connectOauth()}>
-                {ghBusy ? t.ghLoadingRepos : t.ghConnectOauth}
-              </button>
-            )}
+            {ghStatus && !ghStatus.oauth && <p className="mc-muted mc-small">{t.ghServerNoOauth}</p>}
             {ghStatus?.connected && (
               <>
-                <p className="mc-muted">{t.ghConnectedAs(ghStatus.login ?? '')}</p>
                 <label className="mc-field-label" htmlFor="gh-repo">{t.ghRepo}</label>
                 <input id="gh-repo" className="mc-field" dir="ltr" value={gh.repo} placeholder={GITHUB_REPO}
-                  onChange={e => setGh(g => ({ ...g, repo: e.target.value.trim() }))} />
+                  onChange={e => setGh(g => ({ ...g, repo: e.target.value.trim() }))}
+                  onBlur={() => void saveGhRepo(gh.repo, gh.branch)} />
                 <label className="mc-field-label" htmlFor="gh-branch">{t.ghBranch}</label>
                 <input id="gh-branch" className="mc-field" dir="ltr" value={gh.branch}
-                  onChange={e => setGh(g => ({ ...g, branch: e.target.value.trim() || 'main' }))} />
+                  onChange={e => setGh(g => ({ ...g, branch: e.target.value.trim() || 'main' }))}
+                  onBlur={() => void saveGhRepo(gh.repo, gh.branch)} />
                 <button type="button" className="mc-btn wide" disabled={ghBusy} onClick={() => void loadRepos()}>
                   {ghBusy ? t.ghLoadingRepos : t.ghLoadRepos}
                 </button>
@@ -1134,7 +1184,8 @@ export default function MultiChatApp() {
                   <ul className="mc-ghrepos">
                     {ghRepos.map(r => (
                       <li key={r.full_name}>
-                        <button type="button" className={r.full_name === gh.repo ? 'on' : ''} onClick={() => setGh(g => ({ ...g, repo: r.full_name, branch: r.branch || 'main' }))}>
+                        <button type="button" className={r.full_name === gh.repo ? 'on' : ''}
+                          onClick={() => { const br = r.branch || 'main'; setGh(g => ({ ...g, repo: r.full_name, branch: br })); void saveGhRepo(r.full_name, br) }}>
                           <span dir="ltr">{r.full_name}</span>{r.private ? <small> · private</small> : null}
                         </button>
                       </li>
@@ -1145,9 +1196,29 @@ export default function MultiChatApp() {
               </>
             )}
           </>
+          <>
+            {cfStatus?.connected && <h3 className="mc-set-title">{t.connCloudflare}</h3>}
+            <CloudflareCard key={cfStatus?.accountId || cfStatus?.account || 'cf'} t={t} flash={flash} status={cfStatus} onRefresh={refreshCfStatus}
+              onScopeNeeded={(label: string) => setScopeNeed({ provider: 'cloudflare', label })} />
+          </>
           <h3 className="mc-set-title">{t.about}</h3>
           <div className="mc-about-row"><img src={logo} alt="" /><div><b>{APP_NAME}</b><div className="mc-muted">{t.version(CURRENT_BUILD)}</div></div></div>
           <p className="mc-muted">{unlimited ? t.aboutTextUnlimited(models.length) : t.aboutText(models.length, dailyLimit)}</p>
+        </Modal>
+      )}
+
+      {scopeNeed && (
+        <Modal title={t.scopeTitle} onClose={() => setScopeNeed(null)} label={t.close}>
+          <p className="mc-muted">{t.scopeBody(scopeNeed.label)}</p>
+          <div className="mc-modal-actions">
+            <button type="button" className="mc-btn" onClick={() => setScopeNeed(null)}>{t.scopeLater}</button>
+            <button type="button" className="mc-btn primary" onClick={() => {
+              const provider = scopeNeed.provider
+              setScopeNeed(null)
+              if (provider === 'github') void connectOauth()
+              else void connectCf()
+            }}>{t.scopeApprove}</button>
+          </div>
         </Modal>
       )}
 
