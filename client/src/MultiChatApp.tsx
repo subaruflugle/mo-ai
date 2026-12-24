@@ -840,13 +840,26 @@ export default function MultiChatApp() {
                           ))}</div>
                         : null}
                       {a.steps?.length
-                        ? <ul className="mc-ghsteps">{a.steps.map((s, i) => (
-                            <li key={`${s.tool}-${s.path}-${i}`} className={s.ok ? '' : 'bad'}>
-                              <span className="k">{s.ok ? (s.tool === 'write' ? t.ghWrote : s.tool === 'read' ? t.ghRead : t.ghListed) : t.ghFailed}</span>
-                              <code dir="ltr">{s.path}</code>
-                              {s.url ? <a href={s.url} target="_blank" rel="noreferrer">{t.ghCommit} ↗</a> : null}
-                            </li>
-                          ))}</ul>
+                        ? <ul className="mc-ghsteps">{a.steps.map((s, i) => {
+                            const verb = !s.ok ? t.ghFailed
+                              : s.tool === 'write' ? t.ghWrote
+                                : s.tool === 'read' ? t.ghRead
+                                  : s.tool === 'commit' ? t.ghCommitted
+                                    : s.tool === 'pr' ? t.ghPr
+                                      : s.tool === 'repo' ? t.ghRepoNew
+                                        : s.tool === 'run' ? t.ghRan
+                                          : s.tool === 'status' ? t.ghRunStatus
+                                            : s.tool === 'releases' ? t.ghReleases
+                                              : t.ghListed
+                            return (
+                              <li key={`${s.tool}-${s.path}-${i}`} className={s.ok ? '' : 'bad'}>
+                                <span className="k">{verb}</span>
+                                <code dir="ltr">{s.path}</code>
+                                {s.note ? <span className="mc-ghnote">{s.note}</span> : null}
+                                {s.url ? <a href={s.url} target="_blank" rel="noreferrer">{t.ghOpen} ↗</a> : null}
+                              </li>
+                            )
+                          })}</ul>
                         : null}
                       <div className="mc-actions">
                         {a.text

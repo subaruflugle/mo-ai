@@ -3,10 +3,13 @@ export type Msg = { role: 'user' | 'assistant'; content: string; images?: string
 
 /** One thing the GitHub connector did in a turn. */
 export interface GhStep {
-  tool: 'list' | 'read' | 'write'
+  tool: 'list' | 'read' | 'write' | 'commit' | 'pr' | 'repo' | 'run' | 'status' | 'releases'
+  /** file, branch, repository or workflow the step worked on */
   path: string
   ok: boolean
-  /** commit page, after a write */
+  /** short detail, e.g. the commit message or the run conclusion */
+  note?: string
+  /** commit, pull request, run or release page */
   url?: string
 }
 
