@@ -108,8 +108,7 @@ export default function MultiChatApp() {
   const [ghStatus, setGhStatus] = useState<GhStatus | null>(null)
   const [ghRepos, setGhRepos] = useState<GhRepo[]>([])
   const [ghBusy, setGhBusy] = useState(false)
-  // Typed by the user, sent once to the server and never stored on the device.
-  const [ghToken, setGhToken] = useState('')
+  const ghConnectedRef = useRef(false)
   const [authed, setAuthed] = useState<boolean>(() => !!getToken())
   const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recSecs, setRecSecs] = useState(0)
@@ -229,36 +228,38 @@ export default function MultiChatApp() {
   useEffect(() => { saveTheme(themePref) }, [themePref])
   useEffect(() => { saveLang(lang) }, [lang])
   useEffect(() => { saveGh(gh) }, [gh])
-  // Coming back from GitHub's consent page: keep asking until the account shows as connected.
+  useEffect(() => { ghConnectedRef.current = !!ghStatus?.connected }, [ghStatus])
+  // The server owns the connector state: this is the only way the app learns it, and the whole
+  // object is replaced every time so a field can never go stale on its own.
+  const refreshGhStatus = useCallback(async (): Promise<GhStatus | null> => {
+    try {
+      const res = await fetch(`${API_URL}/api/github/status`, { headers: authHeaders() })
+      if (!res.ok) return null
+      const data = await res.json() as GhStatus
+      setGhStatus(data)
+      return data
+    } catch { return null }
+  }, [])
+
+  // Coming back from GitHub's consent page, and any change made on the server while the sheet is
+  // open: keep asking, and take the answer in both directions (connected and disconnected).
   useEffect(() => {
-    if (!authed || !account || ghStatus?.connected || dialog?.t !== 'settings') return
+    if (!authed || !account || dialog?.t !== 'settings') return
     const id = setInterval(() => {
-      void (async () => {
-        try {
-          const res = await fetch(`${API_URL}/api/github/status`, { headers: authHeaders() })
-          if (!res.ok) return
-          const data = await res.json() as GhStatus
-          if (data.connected) { setGhStatus(data); flash(t.ghConnectedAs(data.login ?? '')) }
-        } catch { /* keep waiting */ }
-      })()
+      const was = ghConnectedRef.current
+      void refreshGhStatus().then(data => {
+        if (data?.connected && !was) flash(t.ghConnectedAs(data.login ?? ''))
+      })
     }, 5000)
     return () => clearInterval(id)
-  }, [authed, account, ghStatus, dialog, t])
+  }, [authed, account, dialog, t, refreshGhStatus])
 
   // Each account has its own GitHub connection: the app only asks whether this one is connected.
   useEffect(() => {
     if (!authed || !account) return
-    let alive = true
-    void (async () => {
-      try {
-        const res = await fetch(`${API_URL}/api/github/status`, { headers: authHeaders() })
-        if (!res.ok) return
-        const data = await res.json() as GhStatus
-        if (alive) setGhStatus(data)
-      } catch { /* offline: keep what we know */ }
-    })()
-    return () => { alive = false }
-  }, [authed, account])
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- first read of a server-owned value
+    void refreshGhStatus()
+  }, [authed, account, refreshGhStatus])
   useEffect(() => {
     const timer = setInterval(() => setNow(nowMs()), 30_000)
     return () => clearInterval(timer)
@@ -384,7 +385,7 @@ export default function MultiChatApp() {
         answer?: string; steps?: GhStep[]; error?: string; code?: string; retryAfter?: number; ms?: number; remaining?: number; limit?: number; reconnect?: boolean
         pending?: { id: string; tool: string; title: string; detail: string }
       }
-      if (data.code === 'nogithub') setGhStatus({ connected: false })
+      if (data.code === 'nogithub') setGhStatus(prev => ({ ...(prev ?? { connected: false }), connected: false }))
       else if (data.reconnect) setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true, needsReconnect: true }))
       if (typeof data.remaining === 'number') {
         const limit = data.limit ?? dailyLimit
@@ -598,22 +599,6 @@ export default function MultiChatApp() {
       window.location.href = data.url
     } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
   }
-  async function connectGh() {
-    const token = ghToken.trim()
-    if (!token || ghBusy) return
-    setGhBusy(true)
-    try {
-      const res = await fetch(`${API_URL}/api/github/token`, {
-        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ token }),
-      })
-      const data = await res.json().catch(() => ({})) as { connected?: boolean; login?: string; error?: string }
-      if (!res.ok || !data.connected) { flash(data.error || t.ghSaveFailed); return }
-      setGhStatus({ connected: true, login: data.login ?? '' })
-      setGhToken('')
-      setGh(g => ({ ...g, on: true }))
-      flash(t.ghConnectedAs(data.login ?? ''))
-    } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
-  }
   async function disconnectGh() {
     if (ghBusy) return
     setGhBusy(true)
@@ -622,11 +607,13 @@ export default function MultiChatApp() {
       const data = await res.json().catch(() => ({})) as { connected?: boolean; error?: string }
       if (!res.ok) { flash(data.error || t.ghSaveFailed); return }
       // The server answers with what it actually has stored; trust that, not the tap.
-      if (data.connected !== false) { setGhStatus({ connected: true }); flash(t.ghSaveFailed); return }
-      setGhStatus({ connected: false })
+      if (data.connected !== false) { setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true })); flash(t.ghSaveFailed); return }
+      setGhStatus(prev => ({ ...(prev ?? { connected: false }), connected: false, needsReconnect: false, login: '' }))
       setGh(g => ({ ...g, on: false }))
       setGhRepos([])
       flash(t.ghRemoved)
+      // Settle on what the server now says, rather than on our own guess.
+      void refreshGhStatus()
     } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
   }
   async function resolvePending(convId: string, turn: Turn, approve: boolean) {
@@ -1120,14 +1107,7 @@ export default function MultiChatApp() {
                   </button>
                 </div>
               ) : (
-                <div className="mc-howto">
-                  <p className="mc-muted mc-small">{t.ghTokenHint}</p>
-                  <input className="mc-field" dir="ltr" type="password" autoComplete="off" spellCheck={false}
-                    value={ghToken} placeholder="github_pat_..." onChange={e => setGhToken(e.target.value.trim())} />
-                  <button type="button" className="mc-btn primary wide" disabled={ghBusy || ghToken.length < 20} onClick={() => void connectGh()}>
-                    {ghBusy ? t.ghLoadingRepos : t.ghConnect}
-                  </button>
-                </div>
+                <p className="mc-muted mc-small">{t.ghServerNoOauth}</p>
               )
             )}
             {ghStatus?.connected && ghStatus.needsReconnect && (
