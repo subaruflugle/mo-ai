@@ -39,6 +39,8 @@ export interface Answer {
   images?: { id: string; src: string; prompt?: string }[]
   /** what the GitHub connector did, when the turn ran with it */
   steps?: GhStep[]
+  /** a write waiting for the user's tap before it touches his account */
+  pending?: { id: string; tool: string; title: string; detail: string }
 }
 
 export interface Turn {

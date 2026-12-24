@@ -371,7 +371,7 @@ export default function MultiChatApp() {
   }
 
   // The GitHub connector: the Worker runs the tool loop (list/read/write) and returns the steps it took.
-  async function callGithub(instruction: string, modelId: string, repo: string, branch: string, turnId: string): Promise<CallResult & { steps?: GhStep[] }> {
+  async function callGithub(instruction: string, modelId: string, repo: string, branch: string, turnId: string): Promise<CallResult & { steps?: GhStep[]; pending?: { id: string; tool: string; title: string; detail: string } }> {
     const controller = new AbortController()
     aborters.current.add(controller)
     try {
@@ -382,6 +382,7 @@ export default function MultiChatApp() {
       if (res.status === 401) { endSession(); return { ok: false, error: t.sessionExpired, code: 'auth' } }
       const data = await res.json().catch(() => ({})) as {
         answer?: string; steps?: GhStep[]; error?: string; code?: string; retryAfter?: number; ms?: number; remaining?: number; limit?: number; reconnect?: boolean
+        pending?: { id: string; tool: string; title: string; detail: string }
       }
       if (data.code === 'nogithub') setGhStatus({ connected: false })
       else if (data.reconnect) setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true, needsReconnect: true }))
@@ -393,7 +394,11 @@ export default function MultiChatApp() {
         const wait = Number(data.retryAfter ?? res.headers.get('Retry-After')) || 0
         return { ok: false, error: data.error || '—', code: data.code, retryAt: wait > 0 ? nowMs() + wait * 1000 : undefined }
       }
-      return { ok: true, text: data.answer, ms: data.ms ?? 0, steps: Array.isArray(data.steps) ? data.steps : [] }
+      return {
+        ok: true, text: data.answer, ms: data.ms ?? 0,
+        steps: Array.isArray(data.steps) ? data.steps : [],
+        ...(data.pending ? { pending: data.pending } : {}),
+      }
     } catch (error) {
       if (controller.signal.aborted) return { ok: false, error: '—', code: 'aborted' }
       return { ok: false, error: error instanceof TypeError ? 'No connection' : (error instanceof Error ? error.message : 'Error') }
@@ -421,7 +426,7 @@ export default function MultiChatApp() {
       setAnswer(convId, turn.id, { status: 'loading', phase: 'drafting' })
       const id = targets[0]
       const r = await callGithub(turn.prompt, id, turn.repo || gh.repo || GITHUB_REPO, gh.branch || 'main', turn.id)
-      if (r.ok) setAnswer(convId, turn.id, { status: 'done', text: r.text, by: [id], steps: r.steps ?? [] })
+      if (r.ok) setAnswer(convId, turn.id, { status: 'done', text: r.text, by: [id], steps: r.steps ?? [], ...(r.pending ? { pending: r.pending } : {}) })
       else if (r.code !== 'aborted') setAnswer(convId, turn.id, { status: 'error', error: r.error, retryAt: r.retryAt })
       return
     }
@@ -624,6 +629,26 @@ export default function MultiChatApp() {
       flash(t.ghRemoved)
     } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
   }
+  async function resolvePending(convId: string, turn: Turn, approve: boolean) {
+    const p = turn.answer.pending
+    if (!p || busy) return
+    patchTurn(convId, turn.id, x => ({ ...x, answer: { status: 'loading', phase: 'drafting' } }))
+    try {
+      const res = await fetch(`${API_URL}/api/github/confirm`, {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ id: p.id, approve: approve }),
+      })
+      const data = await res.json().catch(() => ({})) as { answer?: string; steps?: GhStep[]; error?: string; reconnect?: boolean }
+      if (data.reconnect) setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true, needsReconnect: true }))
+      if (!res.ok || !data.answer) {
+        patchTurn(convId, turn.id, x => ({ ...x, answer: { status: 'error', error: data.error || t.ghSaveFailed } }))
+        return
+      }
+      patchTurn(convId, turn.id, x => ({ ...x, answer: { status: 'done', text: data.answer, steps: data.steps ?? [], by: x.answer.by } }))
+    } catch {
+      patchTurn(convId, turn.id, x => ({ ...x, answer: { status: 'error', error: t.ghSaveFailed } }))
+    }
+  }
+
   async function loadRepos() {
     if (ghBusy) return
     setGhBusy(true)
@@ -845,6 +870,17 @@ export default function MultiChatApp() {
                             </figure>
                           ))}</div>
                         : null}
+                      {a.pending && (
+                        <div className="mc-ghconfirm">
+                          <b>{t.ghConfirmTitle}</b>
+                          <p className="mc-ghconfirm-what">{a.pending.title}</p>
+                          {a.pending.detail ? <p className="mc-muted mc-small" dir="auto">{a.pending.detail}</p> : null}
+                          <div className="mc-ghconfirm-actions">
+                            <button type="button" className="mc-btn primary" onClick={() => { if (currentId) void resolvePending(currentId, turn, true) }}>{t.ghConfirmRun}</button>
+                            <button type="button" className="mc-btn" onClick={() => { if (currentId) void resolvePending(currentId, turn, false) }}>{t.ghCancelAction}</button>
+                          </div>
+                        </div>
+                      )}
                       {a.steps?.length
                         ? <ul className="mc-ghsteps">{a.steps.map((s, i) => {
                             const verb = !s.ok ? t.ghFailed

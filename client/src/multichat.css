@@ -302,3 +302,8 @@
 .mc-disconnect { margin-top:10px; }
 .mc-ghnote { color:var(--muted); font-size:.74rem; }
 .mc-note-bad { color:var(--danger); font-size:.8rem; line-height:1.6; margin:8px 0; }
+.mc-ghconfirm { margin:10px 0 0; padding:12px 14px; border:1px solid var(--accent); border-radius:16px; background:var(--card); }
+.mc-ghconfirm > b { display:block; font-size:.8rem; color:var(--accent); margin-bottom:6px; }
+.mc-ghconfirm-what { margin:0 0 4px; font-weight:600; }
+.mc-ghconfirm-actions { display:flex; gap:8px; margin-top:10px; }
+.mc-ghconfirm-actions .mc-btn { flex:1; padding:10px 12px; }
