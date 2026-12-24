@@ -15,7 +15,7 @@ export interface GhStep {
 
 export interface GhRepo { full_name: string; private?: boolean; branch?: string }
 
-export interface GhStatus { connected: boolean; login?: string; mode?: string; oauth?: boolean; updated?: string }
+export interface GhStatus { connected: boolean; needsReconnect?: boolean; login?: string; mode?: string; oauth?: boolean; updated?: string }
 
 export interface Draft {
   status: 'loading' | 'done' | 'error'

@@ -381,8 +381,10 @@ export default function MultiChatApp() {
       })
       if (res.status === 401) { endSession(); return { ok: false, error: t.sessionExpired, code: 'auth' } }
       const data = await res.json().catch(() => ({})) as {
-        answer?: string; steps?: GhStep[]; error?: string; code?: string; retryAfter?: number; ms?: number; remaining?: number; limit?: number
+        answer?: string; steps?: GhStep[]; error?: string; code?: string; retryAfter?: number; ms?: number; remaining?: number; limit?: number; reconnect?: boolean
       }
+      if (data.code === 'nogithub') setGhStatus({ connected: false })
+      else if (data.reconnect) setGhStatus(prev => ({ ...(prev ?? { connected: true }), connected: true, needsReconnect: true }))
       if (typeof data.remaining === 'number') {
         const limit = data.limit ?? dailyLimit
         setUsed(prev => ({ ...prev, '*': Math.max(0, limit - data.remaining!) }))
@@ -611,7 +613,11 @@ export default function MultiChatApp() {
     if (ghBusy) return
     setGhBusy(true)
     try {
-      await fetch(`${API_URL}/api/github/token`, { method: 'DELETE', headers: authHeaders() })
+      const res = await fetch(`${API_URL}/api/github/token`, { method: 'DELETE', headers: authHeaders() })
+      const data = await res.json().catch(() => ({})) as { connected?: boolean; error?: string }
+      if (!res.ok) { flash(data.error || t.ghSaveFailed); return }
+      // The server answers with what it actually has stored; trust that, not the tap.
+      if (data.connected !== false) { setGhStatus({ connected: true }); flash(t.ghSaveFailed); return }
       setGhStatus({ connected: false })
       setGh(g => ({ ...g, on: false }))
       setGhRepos([])
@@ -1062,7 +1068,7 @@ export default function MultiChatApp() {
                   <b>{t.connGithub}</b>
                   <small dir="auto">{ghStatus?.connected ? (ghStatus.login ? '@' + ghStatus.login : t.connReady) : t.ghNotConnected}</small>
                 </span>
-                <em>{ghStatus?.connected ? t.connReady : t.ghOffShort}</em>
+                <em>{ghStatus?.connected ? (ghStatus.needsReconnect ? t.ghReconnectShort : t.connReady) : t.ghOffShort}</em>
               </li>
               {[t.connCloudflare, t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
                 <li key={name}><span className="mc-conn-ic"><IconPlus /></span><span><b>{name}</b></span><em>{t.connSoon}</em></li>
@@ -1087,6 +1093,14 @@ export default function MultiChatApp() {
                   </button>
                 </div>
               )
+            )}
+            {ghStatus?.connected && ghStatus.needsReconnect && (
+              <p className="mc-note-bad">{t.ghNeedsReconnect}</p>
+            )}
+            {ghStatus?.connected && ghStatus.needsReconnect && (
+              <button type="button" className="mc-btn primary wide" disabled={ghBusy} onClick={() => void connectOauth()}>
+                {ghBusy ? t.ghLoadingRepos : t.ghConnectOauth}
+              </button>
             )}
             {ghStatus?.connected && (
               <>

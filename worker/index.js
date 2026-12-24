@@ -130,7 +130,7 @@ function today() { return new Date().toISOString().slice(0, 10); }
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'content-type, authorization',
   'Access-Control-Max-Age': '86400',
 };
@@ -219,11 +219,17 @@ function ensureSchema(env) {
       env.DB.prepare('CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL, expires TEXT NOT NULL)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS turns (username TEXT NOT NULL, turn TEXT NOT NULL, day TEXT NOT NULL, img INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (username, turn))'),
       env.DB.prepare('CREATE INDEX IF NOT EXISTS sessions_user ON sessions(username)'),
-      env.DB.prepare('CREATE TABLE IF NOT EXISTS connectors (username TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL, keyid TEXT NOT NULL DEFAULT \'db\', login TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (username, kind))'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS connectors (username TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL, keyid TEXT NOT NULL DEFAULT \'db\', login TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, updated TEXT NOT NULL, broken INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (username, kind))'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS gh_states (state TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL, redirect TEXT NOT NULL DEFAULT \'\')'),
     ]).catch(function (e) { schemaReady = null; throw e; });
   }
+  // Columns added after the first release.
+  schemaReady = schemaReady.then(function (r) {
+    return env.DB.prepare("ALTER TABLE connectors ADD COLUMN broken INTEGER NOT NULL DEFAULT 0").run()
+      .catch(function () { /* already there */ })
+      .then(function () { return r; });
+  });
   // A gh_states table created by an earlier build has no redirect column yet.
   schemaReady = schemaReady.then(function (r) {
     return env.DB.prepare("ALTER TABLE gh_states ADD COLUMN redirect TEXT NOT NULL DEFAULT ''").run()
@@ -711,13 +717,21 @@ async function ghUnseal(env, sealed, mode) {
   } catch (e) { return ''; }
 }
 
+// The token stopped working: remember it so the app can say "أعد الربط" instead of failing quietly.
+async function ghMarkBroken(env, username, broken) {
+  try {
+    await env.DB.prepare('UPDATE connectors SET broken = ?3 WHERE username = ?1 AND kind = ?2')
+      .bind(username, 'github', broken ? 1 : 0).run();
+  } catch (e) { /* the column may not exist on an old row; the message still tells the user */ }
+}
+
 async function ghSaveToken(env, username, token, login) {
   const mode = ghKeyMode(env);
   const sealed = await ghSeal(env, token, mode);
   const now = new Date().toISOString();
   await env.DB.prepare(
-    'INSERT INTO connectors (username, kind, secret, keyid, login, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) ' +
-    'ON CONFLICT(username, kind) DO UPDATE SET secret = ?3, keyid = ?4, login = ?5, updated = ?6'
+    'INSERT INTO connectors (username, kind, secret, keyid, login, created, updated, broken) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 0) ' +
+    'ON CONFLICT(username, kind) DO UPDATE SET secret = ?3, keyid = ?4, login = ?5, updated = ?6, broken = 0'
   ).bind(username, 'github', sealed, mode, login, now).run();
 }
 
@@ -739,19 +753,48 @@ async function gh(env, token, method, path, body) {
   };
   const init = { method: method, headers: headers };
   if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
-  const res = await fetch(GH_API + path, init);
+  let res;
+  try {
+    res = await fetch(GH_API + path, init);
+  } catch (e) {
+    return { ok: false, status: 0, data: null, net: true };
+  }
   let data = null;
   try { data = await res.json(); } catch (e) { data = null; }
-  return { ok: res.ok, status: res.status, data: data };
+  return {
+    ok: res.ok,
+    status: res.status,
+    data: data,
+    remaining: res.headers.get('x-ratelimit-remaining'),
+    reset: Number(res.headers.get('x-ratelimit-reset') || 0),
+    message: (data && data.message) || '',
+  };
 }
 
 // A message the user can act on, instead of GitHub's raw error.
+function ghWhen(reset) {
+  if (!reset) return 'بعد شوية';
+  const d = new Date(reset * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return 'الساعة ' + hh + ':' + mm;
+}
+
 function ghWhy(r) {
-  if (r.status === 401) return 'جيت هاب رفض التوكن (401).';
-  if (r.status === 403) return 'التوكن مالوش صلاحية على الريبو ده — لازم Contents: Read and write.';
-  if (r.status === 404) return 'مش لاقي الريبو أو المسار ده (404).';
+  if (r.net) return 'مفيش اتصال بجيت هاب دلوقتي. جرّب تاني.';
+  if (r.status === 401) return 'التوكن مرفوض أو انتهت صلاحيته. افصل الحساب من الإعدادات وأعد الربط.';
+  if (r.status === 403) {
+    // A quota refusal and a permission refusal are both 403; only the headers tell them apart.
+    if (r.remaining === '0') return 'جيت هاب وقف الطلبات مؤقتًا (وصلت لحد المعدل). جرّب ' + ghWhen(r.reset) + '.';
+    if (/rate limit/i.test(r.message)) return 'جيت هاب وقف الطلبات مؤقتًا (وصلت لحد المعدل). جرّب ' + ghWhen(r.reset) + '.';
+    if (/workflow/i.test(r.message)) return 'التوكن محتاج صلاحية workflow عشان يشغّل الـ workflows. افصل الحساب وأعد الربط.';
+    return 'التوكن مالوش صلاحية كفاية على الريبو ده — لازم Contents: Read and write.';
+  }
+  if (r.status === 404) return 'مش لاقي الريبو أو المسار ده (404). اتأكد من اسم المستودع والفرع.';
   if (r.status === 409) return 'الملف اتغيّر من حد تاني، اقراه من جديد.';
-  if (r.status === 422) return 'جيت هاب رفض الطلب (422).';
+  if (r.status === 422) return 'جيت هاب رفض الطلب (422): غالبًا تعارض في الفرع أو قيمة غير مقبولة.';
+  if (r.status === 429) return 'طلبات كثيرة على جيت هاب. جرّب ' + ghWhen(r.reset) + '.';
+  if (r.status >= 500) return 'جيت هاب نفسه واقع دلوقتي (' + r.status + '). جرّب بعد شوية.';
   return 'جيت هاب رد بـ ' + r.status + '.';
 }
 
@@ -886,22 +929,22 @@ async function ghCommitFiles(env, token, repo, branch, files, message, base) {
   if (ref.ok && ref.data && ref.data.object) {
     baseSha = ref.data.object.sha;
     const c = await gh(env, token, 'GET', '/repos/' + repo + '/git/commits/' + baseSha);
-    if (!c.ok) return { error: ghWhy(c) };
+    if (!c.ok) return { error: ghWhy(c), unauthorized: c.status === 401 };
     baseTree = c.data.tree.sha;
   } else if (ref.status === 404) {
     // New branch: branch it off `base` (or off the repo's default branch when none is given).
     const from = String(base || '').trim();
     if (!from) return { error: 'الفرع ' + branch + ' مش موجود، ومفيش base أفرع منه.' };
     const fromRef = await gh(env, token, 'GET', '/repos/' + repo + '/git/ref/heads/' + encodeURIComponent(from));
-    if (!fromRef.ok) return { error: 'مش لاقي الفرع ' + from + '.' };
+    if (!fromRef.ok) return { error: 'مش لاقي الفرع ' + from + '.', unauthorized: fromRef.status === 401 };
     baseSha = fromRef.data.object.sha;
     const c = await gh(env, token, 'GET', '/repos/' + repo + '/git/commits/' + baseSha);
-    if (!c.ok) return { error: ghWhy(c) };
+    if (!c.ok) return { error: ghWhy(c), unauthorized: c.status === 401 };
     baseTree = c.data.tree.sha;
     const made = await gh(env, token, 'POST', '/repos/' + repo + '/git/refs', { ref: 'refs/heads/' + branch, sha: baseSha });
-    if (!made.ok) return { error: ghWhy(made) };
+    if (!made.ok) return { error: ghWhy(made), unauthorized: made.status === 401 };
   } else {
-    return { error: ghWhy(ref) };
+    return { error: ghWhy(ref), unauthorized: ref.status === 401 };
   }
 
   const tree = [];
@@ -909,17 +952,22 @@ async function ghCommitFiles(env, token, repo, branch, files, message, base) {
     if (!f || !f.path) continue;
     if (f.del) { tree.push({ path: f.path, mode: '100644', type: 'blob', sha: null }); continue; }
     const blob = await gh(env, token, 'POST', '/repos/' + repo + '/git/blobs', { content: f.content, encoding: 'utf-8' });
-    if (!blob.ok) return { error: ghWhy(blob) };
+    if (!blob.ok) return { error: ghWhy(blob), unauthorized: blob.status === 401 };
     tree.push({ path: f.path, mode: '100644', type: 'blob', sha: blob.data.sha });
   }
   if (!tree.length) return { error: 'مفيش ملفات في الكوميت.' };
 
   const t = await gh(env, token, 'POST', '/repos/' + repo + '/git/trees', Object.assign({ tree: tree }, baseTree ? { base_tree: baseTree } : {}));
-  if (!t.ok) return { error: ghWhy(t) };
+  if (!t.ok) return { error: ghWhy(t), unauthorized: t.status === 401 };
   const cm = await gh(env, token, 'POST', '/repos/' + repo + '/git/commits', { message: message, tree: t.data.sha, parents: baseSha ? [baseSha] : [] });
-  if (!cm.ok) return { error: ghWhy(cm) };
+  if (!cm.ok) return { error: ghWhy(cm), unauthorized: cm.status === 401 };
   const upd = await gh(env, token, 'PATCH', '/repos/' + repo + '/git/refs/heads/' + encodeURIComponent(branch), { sha: cm.data.sha, force: false });
-  if (!upd.ok) return { error: ghWhy(upd) };
+  if (!upd.ok) {
+    if (upd.status === 422 || upd.status === 409) {
+      return { error: 'الفرع ' + branch + ' اتغيّر في نفس الوقت (تعارض). اقرا الملفات من جديد وحاول تاني.' };
+    }
+    return { error: ghWhy(upd), unauthorized: upd.status === 401 };
+  }
   return { sha: cm.data.sha, url: 'https://github.com/' + repo + '/commit/' + cm.data.sha };
 }
 
@@ -937,7 +985,8 @@ async function ghRunReport(env, token, repo, runId) {
     'الحالة: ' + run.status + (run.conclusion ? ' — النتيجة: ' + run.conclusion : '') + '\n' + run.html_url;
   if (run.status !== 'completed' || run.conclusion === 'success') return { text: head, run: run };
   const jobsRes = await gh(env, token, 'GET', '/repos/' + repo + '/actions/runs/' + run.id + '/jobs?per_page=20');
-  const jobs = jobsRes.ok && Array.isArray(jobsRes.data.jobs) ? jobsRes.data.jobs : [];
+  if (!jobsRes.ok) return { text: head + '\n(مقدرتش أجيب تفاصيل الخطوات: ' + ghWhy(jobsRes) + ')', run: run };
+  const jobs = Array.isArray(jobsRes.data && jobsRes.data.jobs) ? jobsRes.data.jobs : [];
   const failedJobs = jobs.filter(function (j) { return j.conclusion === 'failure'; });
   const failedSteps = [];
   failedJobs.forEach(function (j) {
@@ -952,12 +1001,16 @@ async function ghRunReport(env, token, repo, runId) {
 
 // Runs one tool call and returns what the model should read next.
 async function ghRunStep(env, token, repo, branch, act, steps, budget) {
+  const fail = function (r) {
+    if (r && r.status === 401) budget.unauthorized = true;
+    return ghWhy(r);
+  };
   const tool = String(act.tool || '').toLowerCase();
   const path = typeof act.path === 'string' ? act.path.trim().replace(/^\/+/, '') : '';
   if (tool === 'list') {
     if (path && !ghPathOk(path)) return 'مسار غير صالح.';
     const r = await gh(env, token, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
-    if (!r.ok) return ghWhy(r);
+    if (!r.ok) return fail(r);
     const list = Array.isArray(r.data) ? r.data : [r.data];
     steps.push({ tool: 'list', path: path || '/', ok: true });
     const lines = list.slice(0, 300).map(function (x) {
@@ -968,7 +1021,7 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
   if (tool === 'read') {
     if (!path || !ghPathOk(path)) return 'مسار غير صالح.';
     const r = await gh(env, token, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
-    if (!r.ok) return ghWhy(r);
+    if (!r.ok) return fail(r);
     if (!r.data || r.data.type !== 'file' || typeof r.data.content !== 'string') return 'ده مش ملف.';
     if (Number(r.data.size) > GH_READ_MAX) return 'الملف كبير (' + r.data.size + ' بايت) ومش هينفع يتقرا كله.';
     const text = textB64(r.data.content);
@@ -982,13 +1035,13 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
     if (content.length > GH_WRITE_MAX) return 'المحتوى كبير جدًا (' + content.length + ' حرف).';
     if (budget.files >= GH_FILES_MAX) return 'وصلت لحد ' + GH_FILES_MAX + ' ملفات في الطلب الواحد.';
     const cur = await gh(env, token, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
-    if (!cur.ok && cur.status !== 404) return ghWhy(cur);
+    if (!cur.ok && cur.status !== 404) return fail(cur);
     const sha = cur.ok && cur.data && cur.data.sha ? cur.data.sha : '';
     const message = (typeof act.message === 'string' && act.message.trim() ? act.message.trim() : 'تعديل من Mo AI').slice(0, 200);
     const put = await gh(env, token, 'PUT', '/repos/' + repo + '/contents/' + encodeURI(path), {
       message: message, content: b64Text(content), branch: branch, ...(sha ? { sha: sha } : {}),
     });
-    if (!put.ok) { steps.push({ tool: 'write', path: path, ok: false }); return ghWhy(put); }
+    if (!put.ok) { steps.push({ tool: 'write', path: path, ok: false }); return fail(put); }
     budget.files += 1;
     const url = (put.data && put.data.commit && put.data.commit.html_url) || '';
     steps.push({ tool: 'write', path: path, ok: true, ...(url ? { url: url } : {}) });
@@ -1003,7 +1056,7 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
       private: !!act.private,
       auto_init: true,
     });
-    if (!r.ok) { steps.push({ tool: 'repo', path: name, ok: false }); return ghWhy(r); }
+    if (!r.ok) { steps.push({ tool: 'repo', path: name, ok: false }); return fail(r); }
     const full = r.data.full_name;
     steps.push({ tool: 'repo', path: full, ok: true, note: 'مستودع جديد', url: r.data.html_url });
     return 'اتعمل المستودع ' + full + ' — ' + r.data.html_url + '\nالفرع الافتراضي: ' + (r.data.default_branch || 'main');
@@ -1022,7 +1075,7 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
     const br = String(act.branch || branch).trim() || branch;
     const message = (typeof act.message === 'string' && act.message.trim() ? act.message.trim() : 'تعديل من Mo AI').slice(0, 300);
     const done = await ghCommitFiles(env, token, repo, br, files, message, act.base || branch);
-    if (done.error) { steps.push({ tool: 'commit', path: br, ok: false }); return done.error; }
+    if (done.error) { if (done.unauthorized) budget.unauthorized = true; steps.push({ tool: 'commit', path: br, ok: false }); return done.error; }
     steps.push({ tool: 'commit', path: br, ok: true, note: files.length + ' ملف', url: done.url });
     return 'اتعمل كوميت على ' + br + ' فيه ' + files.length + ' ملف — ' + done.url;
   }
@@ -1051,7 +1104,8 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
       steps.push({ tool: 'run', path: wf, ok: false });
       if (d.status === 403) return 'جيت هاب رفض التشغيل (403): التوكن محتاج صلاحية workflow. المستخدم لازم يفصل حساب جيت هاب من الإعدادات ويعيد الربط عشان ياخد الصلاحية.';
       if (d.status === 404) return 'مفيش workflow بالاسم ده، أو مش مفعّل فيه workflow_dispatch.';
-      return ghWhy(d);
+      if (d.status === 422) return 'جيت هاب رفض التشغيل (422): الفرع مش موجود، أو الـ workflow مش فيه workflow_dispatch.';
+      return fail(d);
     }
     steps.push({ tool: 'run', path: wf, ok: true, note: 'تشغيل على ' + ref });
     return 'اتشغّل ' + wf + ' على ' + ref + '. البيلد بياخد دقايق: استخدم status بعد شوية عشان تعرف النتيجة.';
@@ -1071,7 +1125,7 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
   }
   if (tool === 'releases') {
     const r = await gh(env, token, 'GET', '/repos/' + repo + '/releases?per_page=5');
-    if (!r.ok) { steps.push({ tool: 'releases', path: repo, ok: false }); return ghWhy(r); }
+    if (!r.ok) { steps.push({ tool: 'releases', path: repo, ok: false }); return fail(r); }
     const list = Array.isArray(r.data) ? r.data : [];
     if (!list.length) { steps.push({ tool: 'releases', path: repo, ok: true, note: 'مفيش إصدارات' }); return 'مفيش إصدارات على المستودع ده.'; }
     steps.push({ tool: 'releases', path: repo, ok: true, note: list[0].tag_name || '', url: list[0].html_url || '' });
@@ -1257,10 +1311,11 @@ async function handleGhCallback(request, env) {
 
 // The app only ever learns whether a token is connected and which GitHub login it belongs to.
 async function handleGhStatus(request, env, user) {
-  const row = await env.DB.prepare('SELECT login, updated FROM connectors WHERE username = ?1 AND kind = ?2')
+  const row = await env.DB.prepare('SELECT login, updated, broken FROM connectors WHERE username = ?1 AND kind = ?2')
     .bind(user.username, 'github').first();
   return json({
     connected: !!row,
+    needsReconnect: !!(row && row.broken),
     login: row ? row.login : '',
     mode: ghKeyMode(env),
     oauth: ghOauthReady(env),
@@ -1279,6 +1334,7 @@ async function handleGhToken(request, env, user) {
   if (!r.ok) {
     return json({ error: r.status === 401 ? 'جيت هاب رفض التوكن. اتأكد إنه متسجل صح ومش منتهي.' : ghWhy(r), code: 'token' }, 400);
   }
+  if (!r.data || !r.data.login) return json({ error: 'جيت هاب مقدرش يأكد التوكن. جرّب تاني.', code: 'token' }, 502);
   const login = (r.data && r.data.login) || '';
   await ghSaveToken(env, user.username, token, login);
   return json({ connected: true, login: login, mode: ghKeyMode(env) });
@@ -1286,7 +1342,11 @@ async function handleGhToken(request, env, user) {
 
 async function handleGhDisconnect(request, env, user) {
   await env.DB.prepare('DELETE FROM connectors WHERE username = ?1 AND kind = ?2').bind(user.username, 'github').run();
-  return json({ connected: false });
+  // Answer with what is actually stored now: the app must not clear itself on a delete that
+  // did not happen.
+  const row = await env.DB.prepare('SELECT login FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(user.username, 'github').first();
+  return json({ connected: !!row, login: row ? row.login : '' });
 }
 
 async function handleGhRepos(request, env, user) {
@@ -1344,6 +1404,7 @@ async function handleGhAgent(request, env, ctx, user) {
       return json(info, 502, info.retryAfter);
     }
   }
+  if (budget.unauthorized) await ghMarkBroken(env, user.username, true);
   if (!answer) {
     const wrote = steps.some(function (s) { return s.tool === 'write' && s.ok; });
     answer = steps.length
@@ -1356,6 +1417,7 @@ async function handleGhAgent(request, env, ctx, user) {
     model: model.id,
     repo: repo,
     branch: branch,
+    reconnect: !!budget.unauthorized,
     ms: Date.now() - started,
     remaining: user.admin ? null : Math.max(0, MESSAGE_LIMIT - quota.count),
     limit: MESSAGE_LIMIT,
