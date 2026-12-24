@@ -13,6 +13,7 @@
 //   GET  /api/github/status (Bearer)                     -> { connected, login, mode, oauth }
 //   POST /api/github/start  (Bearer)                     -> { url }  GitHub OAuth consent link
 //   GET  /api/github/start  ?state=                      -> 302 to github.com/login/oauth/authorize
+//   GET  /api/github/diag                                -> { oauthConfigured, credentials, ... } no secrets
 //   GET  /api/github/callback ?code=&state=              -> exchanges the code, stores the token,
 //                          shows a small page telling the user to go back to the app
 //   POST /api/github/token  (Bearer) { token }           -> { connected, login }  (fallback: pasted PAT)
@@ -864,8 +865,49 @@ function ghPage(title, message, ok) {
   return new Response(html, { status: ok ? 200 : 400, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 }
 
+// GitHub only checks the client id after the user signs in, which is how a wrong value turns
+// into a 404 page at github.com. The token endpoint checks it right away: a bogus code with
+// good credentials answers bad_verification_code, with bad ones incorrect_client_credentials.
+async function ghCheckCredentials(env) {
+  if (!ghOauthReady(env)) return 'missing';
+  try {
+    const res = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'mo-ai-connector' },
+      body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID.trim(), client_secret: env.GITHUB_CLIENT_SECRET.trim(), code: 'mo-ai-probe' }),
+    });
+    const data = await res.json().catch(() => null);
+    const err = String((data && data.error) || '');
+    if (err === 'incorrect_client_credentials') return 'bad';
+    if (err === 'bad_verification_code' || err === 'redirect_uri_mismatch' || (data && data.access_token)) return 'ok';
+    return err ? 'bad' : 'unknown';
+  } catch (e) { return 'unknown'; }
+}
+
+async function handleGhDiag(request, env) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const wait = waitSeconds(ip);
+  if (wait) return json({ error: 'طلبات كثيرة خلال دقيقة.', code: 'rate', retryAfter: wait }, 429, wait);
+  const id = typeof env.GITHUB_CLIENT_ID === 'string' ? env.GITHUB_CLIENT_ID.trim() : '';
+  const secret = typeof env.GITHUB_CLIENT_SECRET === 'string' ? env.GITHUB_CLIENT_SECRET.trim() : '';
+  const check = await ghCheckCredentials(env);
+  return json({
+    oauthConfigured: ghOauthReady(env),
+    clientIdLength: id.length,
+    clientIdPrefix: id.slice(0, 2),
+    clientIdShapeOk: /^[A-Za-z0-9_]{10,40}$/.test(id),
+    clientIdHasWhitespace: typeof env.GITHUB_CLIENT_ID === 'string' && env.GITHUB_CLIENT_ID !== env.GITHUB_CLIENT_ID.trim(),
+    secretLength: secret.length,
+    credentials: check,
+    redirectUri: new URL(request.url).origin + '/api/github/callback',
+    connectorKey: ghKeyMode(env),
+  });
+}
+
 async function handleGhStartLink(request, env, user) {
   if (!ghOauthReady(env)) return json({ error: 'OAuth مش مضبوط على السيرفر.', code: 'nooauth' }, 400);
+  const check = await ghCheckCredentials(env);
+  if (check === 'bad') return json({ error: 'إعدادات جيت هاب على السيرفر غلط: جيت هاب رفض الـ client id أو الـ secret. لازم يتصححوا قبل الربط.', code: 'credentials' }, 400);
   const state = randomHex(24);
   const now = new Date();
   const expires = new Date(now.getTime() + GH_STATE_MINUTES * 60000);
@@ -881,6 +923,9 @@ async function handleGhStart(request, env) {
   const state = String(url.searchParams.get('state') || '');
   const row = state ? await env.DB.prepare('SELECT username, expires FROM gh_states WHERE state = ?1').bind(state).first() : null;
   if (!row || row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'افتح التطبيق تاني ودوس «ربط جيت هاب» من جديد.', false);
+  if ((await ghCheckCredentials(env)) === 'bad') {
+    return ghPage('إعدادات جيت هاب غلط', 'السيرفر عنده client id أو secret غلط، وجيت هاب رافضهم. مفيش حاجة تتعمل من عندك: صاحب التطبيق لازم يصححهم. ارجع للتطبيق.', false);
+  }
   const redirect = url.origin + '/api/github/callback';
   const target = 'https://github.com/login/oauth/authorize?client_id=' + encodeURIComponent(env.GITHUB_CLIENT_ID.trim()) +
     '&redirect_uri=' + encodeURIComponent(redirect) + '&state=' + encodeURIComponent(state) + '&scope=repo';
@@ -901,6 +946,15 @@ async function handleGhCallback(request, env) {
   const url = new URL(request.url);
   const state = String(url.searchParams.get('state') || '');
   const code = String(url.searchParams.get('code') || '');
+  const err = String(url.searchParams.get('error') || '');
+  if (err) {
+    const why = err === 'access_denied'
+      ? 'انت لغيت الموافقة على جيت هاب. لو عايز تربط، ارجع للتطبيق ودوس «ربط جيت هاب» تاني.'
+      : err === 'redirect_uri_mismatch'
+        ? 'رابط الرجوع (callback) مش مطابق اللي متسجل في تطبيق جيت هاب. ده إعداد على السيرفر مش من عندك.'
+        : 'جيت هاب رجّع خطأ: ' + err + '. ارجع للتطبيق وجرّب تاني.';
+    return ghPage('الربط مكملش', why, false);
+  }
   if (!state || !code) return ghPage('الربط مكملش', 'جيت هاب رجّع بدون كود. افتح التطبيق وجرّب تاني.', false);
   const row = await env.DB.prepare('SELECT username, expires FROM gh_states WHERE state = ?1').bind(state).first();
   if (!row) return ghPage('الرابط انتهى', 'الرابط ده مستخدم قبل كده أو انتهت صلاحيته. ابدأ الربط من التطبيق تاني.', false);
@@ -1070,6 +1124,7 @@ export default {
         return json({ models: MODELS, imageModels: IMAGE_MODELS.map(function (m) { return { id: m.id, label: m.label, maker: m.maker, desc: m.desc }; }), dailyLimit: MESSAGE_LIMIT, imageLimit: IMG_LIMIT, unlimitedForAdmin: true });
       }
       // GitHub OAuth: the browser navigates here without a session; the state value carries the account.
+      if (url.pathname === '/api/github/diag' && request.method === 'GET') { await ensureSchema(env); return await handleGhDiag(request, env); }
       if (url.pathname === '/api/github/start' && request.method === 'GET') { await ensureSchema(env); return await handleGhStart(request, env); }
       if (url.pathname === '/api/github/callback' && request.method === 'GET') { await ensureSchema(env); return await handleGhCallback(request, env); }
       if (url.pathname === '/api/auth/signup' && request.method === 'POST') { await ensureSchema(env); return await handleSignup(request, env); }
