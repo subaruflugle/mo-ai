@@ -221,9 +221,15 @@ function ensureSchema(env) {
       env.DB.prepare('CREATE INDEX IF NOT EXISTS sessions_user ON sessions(username)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS connectors (username TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL, keyid TEXT NOT NULL DEFAULT \'db\', login TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (username, kind))'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)'),
-      env.DB.prepare('CREATE TABLE IF NOT EXISTS gh_states (state TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL)'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS gh_states (state TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL, redirect TEXT NOT NULL DEFAULT \'\')'),
     ]).catch(function (e) { schemaReady = null; throw e; });
   }
+  // A gh_states table created by an earlier build has no redirect column yet.
+  schemaReady = schemaReady.then(function (r) {
+    return env.DB.prepare("ALTER TABLE gh_states ADD COLUMN redirect TEXT NOT NULL DEFAULT ''").run()
+      .catch(function () { /* already there */ })
+      .then(function () { return r; });
+  });
   return schemaReady;
 }
 
@@ -847,6 +853,13 @@ async function ghRunStep(env, token, repo, branch, act, steps, budget) {
 // /api/github/callback, and the token is stored against the account that started the flow.
 const GH_STATE_MINUTES = 15;
 
+// The callback URL, built in exactly one place. It is the request's own origin plus a fixed
+// path: https, no trailing slash, no port, no query. A preview alias would change the origin,
+// which is why the value sent at /start is stored with the state and reused at the exchange.
+function ghRedirectUri(request) {
+  return new URL(request.url).origin + '/api/github/callback';
+}
+
 function ghOauthReady(env) {
   return typeof env.GITHUB_CLIENT_ID === 'string' && env.GITHUB_CLIENT_ID.trim().length > 5 &&
     typeof env.GITHUB_CLIENT_SECRET === 'string' && env.GITHUB_CLIENT_SECRET.trim().length > 10;
@@ -893,7 +906,7 @@ async function ghAppInfo(env) {
   } catch (e) { return { status: 0, name: '', callbacks: [], message: String((e && e.message) || '') }; }
 }
 
-async function ghTokenProbe(env) {
+async function ghTokenProbe(env, redirectUri) {
   try {
     const res = await fetch('https://github.com/login/oauth/access_token', {
       method: 'POST',
@@ -902,7 +915,7 @@ async function ghTokenProbe(env) {
         client_id: env.GITHUB_CLIENT_ID.trim(),
         client_secret: env.GITHUB_CLIENT_SECRET.trim(),
         code: 'mo-ai-probe',
-        redirect_uri: 'https://example.invalid/callback',
+        redirect_uri: redirectUri,
       }),
     });
     const data = await res.json().catch(() => null);
@@ -911,17 +924,18 @@ async function ghTokenProbe(env) {
       error: String((data && data.error) || ''),
       description: String((data && (data.error_description || '')) || ''),
       gotToken: !!(data && data.access_token),
+      sentRedirectUri: redirectUri,
     };
   } catch (e) { return { status: 0, error: 'fetch-failed', description: String((e && e.message) || ''), gotToken: false }; }
 }
 
 // 'ok' | 'bad' | 'missing' | 'unknown'
-async function ghCheckCredentials(env) {
+async function ghCheckCredentials(env, request) {
   if (!ghOauthReady(env)) return 'missing';
   const app = await ghAppInfo(env);
   if (app.status === 200) return 'ok';
   if (app.status === 401 || app.status === 404) return 'bad';
-  const probe = await ghTokenProbe(env);
+  const probe = await ghTokenProbe(env, ghRedirectUri(request));
   if (probe.gotToken || probe.error === 'bad_verification_code' || probe.error === 'redirect_uri_mismatch') return 'ok';
   if (probe.error === 'incorrect_client_credentials') return 'bad';
   return 'unknown';
@@ -934,8 +948,8 @@ async function handleGhDiag(request, env) {
   const id = typeof env.GITHUB_CLIENT_ID === 'string' ? env.GITHUB_CLIENT_ID.trim() : '';
   const secret = typeof env.GITHUB_CLIENT_SECRET === 'string' ? env.GITHUB_CLIENT_SECRET.trim() : '';
   const app = await ghAppInfo(env);
-  const probe = await ghTokenProbe(env);
-  const redirectUri = new URL(request.url).origin + '/api/github/callback';
+  const redirectUri = ghRedirectUri(request);
+  const probe = await ghTokenProbe(env, redirectUri);
   const norm = function (u) { return String(u || '').replace(/\/+$/, ''); };
   return json({
     oauthConfigured: ghOauthReady(env),
@@ -949,6 +963,7 @@ async function handleGhDiag(request, env) {
     app: { status: app.status, name: app.name, callbacks: app.callbacks, message: app.message },
     token: probe,
     redirectUri: redirectUri,
+    redirectUriSentByExchange: probe && probe.sentRedirectUri ? probe.sentRedirectUri : redirectUri,
     callbackRegistered: app.callbacks.map(norm).indexOf(norm(redirectUri)) >= 0,
     connectorKey: ghKeyMode(env),
   });
@@ -956,14 +971,14 @@ async function handleGhDiag(request, env) {
 
 async function handleGhStartLink(request, env, user) {
   if (!ghOauthReady(env)) return json({ error: 'OAuth مش مضبوط على السيرفر.', code: 'nooauth' }, 400);
-  const check = await ghCheckCredentials(env);
+  const check = await ghCheckCredentials(env, request);
   if (check === 'bad') return json({ error: 'إعدادات جيت هاب على السيرفر غلط: جيت هاب رفض الـ client id أو الـ secret. لازم يتصححوا قبل الربط.', code: 'credentials' }, 400);
   const state = randomHex(24);
   const now = new Date();
   const expires = new Date(now.getTime() + GH_STATE_MINUTES * 60000);
   await env.DB.prepare('DELETE FROM gh_states WHERE expires < ?1').bind(now.toISOString()).run();
-  await env.DB.prepare('INSERT INTO gh_states (state, username, created, expires) VALUES (?1, ?2, ?3, ?4)')
-    .bind(state, user.username, now.toISOString(), expires.toISOString()).run();
+  await env.DB.prepare('INSERT INTO gh_states (state, username, created, expires, redirect) VALUES (?1, ?2, ?3, ?4, ?5)')
+    .bind(state, user.username, now.toISOString(), expires.toISOString(), ghRedirectUri(request)).run();
   return json({ url: new URL(request.url).origin + '/api/github/start?state=' + state });
 }
 
@@ -971,12 +986,12 @@ async function handleGhStart(request, env) {
   if (!ghOauthReady(env)) return ghPage('الربط مش مضبوط', 'السيرفر لسه محتاج إعدادات OAuth. جرّب تاني بعد شوية.', false);
   const url = new URL(request.url);
   const state = String(url.searchParams.get('state') || '');
-  const row = state ? await env.DB.prepare('SELECT username, expires FROM gh_states WHERE state = ?1').bind(state).first() : null;
+  const row = state ? await env.DB.prepare('SELECT username, expires, redirect FROM gh_states WHERE state = ?1').bind(state).first() : null;
   if (!row || row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'افتح التطبيق تاني ودوس «ربط جيت هاب» من جديد.', false);
-  if ((await ghCheckCredentials(env)) === 'bad') {
+  if ((await ghCheckCredentials(env, request)) === 'bad') {
     return ghPage('إعدادات جيت هاب غلط', 'السيرفر عنده client id أو secret غلط، وجيت هاب رافضهم. مفيش حاجة تتعمل من عندك: صاحب التطبيق لازم يصححهم. ارجع للتطبيق.', false);
   }
-  const redirect = url.origin + '/api/github/callback';
+  const redirect = row.redirect || ghRedirectUri(request);
   const target = 'https://github.com/login/oauth/authorize?client_id=' + encodeURIComponent(env.GITHUB_CLIENT_ID.trim()) +
     '&redirect_uri=' + encodeURIComponent(redirect) + '&state=' + encodeURIComponent(state) + '&scope=repo';
   return new Response(null, { status: 302, headers: { Location: target, 'Cache-Control': 'no-store' } });
@@ -1006,11 +1021,12 @@ async function handleGhCallback(request, env) {
     return ghPage('الربط مكملش', why, false);
   }
   if (!state || !code) return ghPage('الربط مكملش', 'جيت هاب رجّع بدون كود. افتح التطبيق وجرّب تاني.', false);
-  const row = await env.DB.prepare('SELECT username, expires FROM gh_states WHERE state = ?1').bind(state).first();
+  const row = await env.DB.prepare('SELECT username, expires, redirect FROM gh_states WHERE state = ?1').bind(state).first();
   if (!row) return ghPage('الرابط انتهى', 'الرابط ده مستخدم قبل كده أو انتهت صلاحيته. ابدأ الربط من التطبيق تاني.', false);
   await env.DB.prepare('DELETE FROM gh_states WHERE state = ?1').bind(state).run();
   if (row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'خد وقتك أطول من اللازم. ابدأ الربط من التطبيق تاني.', false);
-  const token = await ghExchangeCode(env, code, url.origin + '/api/github/callback');
+  // The same string that went out with the authorize request, not a freshly computed one.
+  const token = await ghExchangeCode(env, code, (row && row.redirect) || ghRedirectUri(request));
   if (!token) return ghPage('الربط مكملش', 'جيت هاب رفض تبادل الكود. جرّب تاني من التطبيق.', false);
   const me = await gh(env, token, 'GET', '/user');
   if (!me.ok) return ghPage('الربط مكملش', 'التوكن وصل بس جيت هاب رفضه. جرّب تاني.', false);
