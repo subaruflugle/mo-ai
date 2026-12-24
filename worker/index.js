@@ -690,7 +690,7 @@ const GH_TOKEN_MIN = 20;
 const GH_WRITE_TOOLS = ['write', 'commit', 'repo_new', 'pr', 'run'];
 // When a call is refused for a missing permission, the app offers to approve it in one tap.
 const GH_SCOPE_WORKFLOW = { id: 'workflow', label: 'Workflow — تشغيل وتعديل GitHub Actions' };
-const GH_SCOPE_REPO = { id: 'repo', label: 'Contents — قراءة وكتابة الملفات في المستودع' };
+const GH_SCOPE_REPO = { id: 'repo', label: 'repo — قراءة وكتابة ملفات المستودع' };
 const GH_PENDING_MINUTES = 10;
 const GH_TOKEN_MAX = 300;
 const GH_NO_TOKEN = { error: 'اربط حساب جيت هاب بتاعك الأول من الإعدادات ← الموصلات.', code: 'nogithub' };
@@ -1643,9 +1643,9 @@ const CF_KV_VALUE_MAX = 200000;   // one KV value through the confirmation card
 const CF_NO_TOKEN = { error: 'اربط حساب كلاودفلير بتاعك الأول من الإعدادات ← الموصلات.', code: 'nocloudflare' };
 // A refusal for a missing permission comes back with the permission named, so the app can
 // offer to re-run consent in one tap instead of telling him to reconnect by hand.
-const CF_SCOPE_WORKERS = { id: 'workers', label: 'Workers Scripts: Edit — نشر وتعديل الوركرز' };
-const CF_SCOPE_KV = { id: 'kv', label: 'Workers KV Storage: Edit — قراءة وكتابة KV' };
-const CF_SCOPE_PAGES = { id: 'pages', label: 'Cloudflare Pages: Edit — إنشاء وإدارة مواقع Pages' };
+const CF_SCOPE_WORKERS = { id: 'workers', label: 'Workers Editor — نشر وتعديل الوركرز' };
+const CF_SCOPE_KV = { id: 'kv', label: 'Workers KV Storage Write — قراءة وكتابة KV' };
+const CF_SCOPE_PAGES = { id: 'pages', label: 'Pages Write — إنشاء وإدارة مواقع Pages' };
 function cfScopeFor(r, fallback) {
   return r && r.status === 403 ? fallback : null;
 }
@@ -1793,7 +1793,7 @@ function cfWhy(r) {
   const msg = String(r.message || '');
   if (r.status === 401) return 'كلاودفلير رفض التوكن. افصل الحساب من الإعدادات وأعد الربط.';
   if (r.status === 403) {
-    return 'التوكن مالوش صلاحية كفاية على الحساب ده. لازم صلاحية Workers Scripts: Edit، ولو هتكتب KV يبقى Workers KV Storage: Edit كمان. افصل الحساب وأعد الربط بعد ما تضيفها في OAuth client.';
+    return 'التوكن مالوش صلاحية كفاية على الحساب ده. الصلاحيات المطلوبة في كلاودفلير: Workers Editor، ولو هتكتب KV يبقى Workers KV Storage Write كمان، ولو هتعمل موقع يبقى Pages Write. ضيفها في OAuth client وبعدين وافق على الصلاحيات من هنا.';
   }
   if (r.status === 404) return 'مش لاقي الحاجة دي على حسابك (404). اتأكد من الاسم وجرّب تاني.';
   if (r.status === 413 || /too large/i.test(msg)) return 'الحجم أكبر من المسموح. صغّر الكود أو القيمة وجرّب تاني.';
