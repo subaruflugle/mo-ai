@@ -10,12 +10,20 @@
 //   POST /api/image        (Bearer) { prompt, model }    -> { image }
 //   POST /api/image/edit   (Bearer) { image, prompt, width, height } -> { image, model }
 //                          The picture itself is edited (image-to-image), not redrawn from a description.
-//   GET  /api/github/status (admin)                      -> { configured, login? }
-//   GET  /api/github/repos  (admin)                      -> { repos }
-//   POST /api/github/agent  (admin) { repo, branch, instruction, model, turn }
+//   GET  /api/github/status (Bearer)                     -> { connected, login, mode, oauth }
+//   POST /api/github/start  (Bearer)                     -> { url }  GitHub OAuth consent link
+//   GET  /api/github/start  ?state=                      -> 302 to github.com/login/oauth/authorize
+//   GET  /api/github/callback ?code=&state=              -> exchanges the code, stores the token,
+//                          shows a small page telling the user to go back to the app
+//   POST /api/github/token  (Bearer) { token }           -> { connected, login }  (fallback: pasted PAT)
+//                          Saves this account's own GitHub token, encrypted with AES-256-GCM
+//                          under the Worker secret CONNECTOR_KEY. It is never returned.
+//   DELETE /api/github/token (Bearer)                    -> { connected: false }
+//   GET  /api/github/repos  (Bearer)                     -> { repos } (the account's own token)
+//   POST /api/github/agent  (Bearer) { repo, branch, instruction, model, turn }
 //                          -> { answer, steps, model }: the assistant lists, reads and writes
-//                          files in his repository and commits the change. Needs the Worker
-//                          secret GITHUB_TOKEN; only the admin account may use it.
+//                          files in that account's repository and commits the change with that
+//                          account's own token, so it only touches repos the token can see.
 //
 // Every account has MESSAGE_LIMIT messages per UTC day; the admin account has no limit.
 // Passwords are never stored or logged: only a PBKDF2-SHA256 digest with a random salt.
@@ -210,6 +218,9 @@ function ensureSchema(env) {
       env.DB.prepare('CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, username TEXT NOT NULL, admin INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL, expires TEXT NOT NULL)'),
       env.DB.prepare('CREATE TABLE IF NOT EXISTS turns (username TEXT NOT NULL, turn TEXT NOT NULL, day TEXT NOT NULL, img INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (username, turn))'),
       env.DB.prepare('CREATE INDEX IF NOT EXISTS sessions_user ON sessions(username)'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS connectors (username TEXT NOT NULL, kind TEXT NOT NULL, secret TEXT NOT NULL, keyid TEXT NOT NULL DEFAULT \'db\', login TEXT NOT NULL DEFAULT \'\', created TEXT NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (username, kind))'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)'),
+      env.DB.prepare('CREATE TABLE IF NOT EXISTS gh_states (state TEXT PRIMARY KEY, username TEXT NOT NULL, created TEXT NOT NULL, expires TEXT NOT NULL)'),
     ]).catch(function (e) { schemaReady = null; throw e; });
   }
   return schemaReady;
@@ -623,9 +634,10 @@ async function handleImage(request, env, ctx, user) {
 }
 
 // --- GitHub connector ----------------------------------------------------------
-// Reads and writes files in his repositories through the GitHub API. The token is a Worker
-// secret (GITHUB_TOKEN): it is never in this repo, never in a response and never in the app.
-// Only the admin account may use these endpoints, because the app lets anyone sign up.
+// Every account connects its own GitHub token. The token is stored against the account,
+// encrypted with AES-256-GCM, and is never returned to the app or written to a log.
+// The key comes from the Worker secret CONNECTOR_KEY; without that secret the server keeps
+// a generated key in its own database (mode 'db'), so the feature still works out of the box.
 const GH_API = 'https://api.github.com';
 const GH_MODEL = '@cf/qwen/qwen3.8-27b';   // strongest of the free models at code and at JSON
 const GH_STEPS = 8;                        // model turns in one request
@@ -633,15 +645,85 @@ const GH_READ_MAX = 120000;                // bytes of a file the assistant may 
 const GH_WRITE_MAX = 200000;               // characters it may write into one file
 const GH_FILES_MAX = 3;                    // files it may change in one request
 const GH_PATH_RE = /^[A-Za-z0-9._\-\/ ]{1,300}$/;
-const GH_ADMIN_ONLY = { error: 'الموصل ده لحساب الأدمن بس.', code: 'admin' };
+const GH_TOKEN_MIN = 20;
+const GH_TOKEN_MAX = 300;
+const GH_NO_TOKEN = { error: 'اربط حساب جيت هاب بتاعك الأول من الإعدادات ← الموصلات.', code: 'nogithub' };
 
-function ghReady(env) {
-  return typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.trim().length > 20;
+// 'secret' when the Worker has CONNECTOR_KEY, otherwise a key the server keeps in its database.
+function ghKeyMode(env) {
+  return typeof env.CONNECTOR_KEY === 'string' && env.CONNECTOR_KEY.trim().length >= 16 ? 'secret' : 'db';
 }
 
-async function gh(env, method, path, body) {
+async function ghDeriveKey(material) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('mo-ai/connector/v1:' + material));
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function ghDbKey(env) {
+  const row = await env.DB.prepare('SELECT value FROM settings WHERE name = ?1').bind('connector_key').first();
+  if (row && row.value) return row.value;
+  await env.DB.prepare('INSERT OR IGNORE INTO settings (name, value) VALUES (?1, ?2)').bind('connector_key', randomHex(32)).run();
+  const again = await env.DB.prepare('SELECT value FROM settings WHERE name = ?1').bind('connector_key').first();
+  return again && again.value ? again.value : '';
+}
+
+async function ghKey(env, mode) {
+  if (mode === 'secret') {
+    const raw = typeof env.CONNECTOR_KEY === 'string' ? env.CONNECTOR_KEY.trim() : '';
+    return raw.length >= 16 ? await ghDeriveKey(raw) : null;
+  }
+  const raw = await ghDbKey(env);
+  return raw ? await ghDeriveKey(raw) : null;
+}
+
+function b64Bytes(b64) {
+  const bin = atob(String(b64 || ''));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function ghSeal(env, text, mode) {
+  const key = await ghKey(env, mode);
+  if (!key) throw new Error('nokey');
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, new TextEncoder().encode(text));
+  return toBase64(iv.buffer) + '.' + toBase64(ct);
+}
+
+async function ghUnseal(env, sealed, mode) {
+  const key = await ghKey(env, mode);
+  if (!key) return '';
+  const parts = String(sealed || '').split('.');
+  if (parts.length !== 2) return '';
+  try {
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64Bytes(parts[0]) }, key, b64Bytes(parts[1]));
+    return new TextDecoder().decode(pt);
+  } catch (e) { return ''; }
+}
+
+async function ghSaveToken(env, username, token, login) {
+  const mode = ghKeyMode(env);
+  const sealed = await ghSeal(env, token, mode);
+  const now = new Date().toISOString();
+  await env.DB.prepare(
+    'INSERT INTO connectors (username, kind, secret, keyid, login, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) ' +
+    'ON CONFLICT(username, kind) DO UPDATE SET secret = ?3, keyid = ?4, login = ?5, updated = ?6'
+  ).bind(username, 'github', sealed, mode, login, now).run();
+}
+
+// Returns { token, login } for this account, or null when nothing usable is stored.
+async function ghLoadToken(env, username) {
+  const row = await env.DB.prepare('SELECT secret, keyid, login FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(username, 'github').first();
+  if (!row) return null;
+  const token = await ghUnseal(env, row.secret, row.keyid === 'secret' ? 'secret' : 'db');
+  return token ? { token: token, login: row.login || '' } : null;
+}
+
+async function gh(env, token, method, path, body) {
   const headers = {
-    Authorization: 'Bearer ' + env.GITHUB_TOKEN.trim(),
+    Authorization: 'Bearer ' + token,
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
     'User-Agent': 'mo-ai-connector',
@@ -713,12 +795,12 @@ function ghAction(text) {
 }
 
 // Runs one tool call and returns what the model should read next.
-async function ghRunStep(env, repo, branch, act, steps, budget) {
+async function ghRunStep(env, token, repo, branch, act, steps, budget) {
   const tool = String(act.tool || '').toLowerCase();
   const path = typeof act.path === 'string' ? act.path.trim().replace(/^\/+/, '') : '';
   if (tool === 'list') {
     if (path && !ghPathOk(path)) return 'مسار غير صالح.';
-    const r = await gh(env, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
+    const r = await gh(env, token, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
     if (!r.ok) return ghWhy(r);
     const list = Array.isArray(r.data) ? r.data : [r.data];
     steps.push({ tool: 'list', path: path || '/', ok: true });
@@ -729,7 +811,7 @@ async function ghRunStep(env, repo, branch, act, steps, budget) {
   }
   if (tool === 'read') {
     if (!path || !ghPathOk(path)) return 'مسار غير صالح.';
-    const r = await gh(env, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
+    const r = await gh(env, token, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
     if (!r.ok) return ghWhy(r);
     if (!r.data || r.data.type !== 'file' || typeof r.data.content !== 'string') return 'ده مش ملف.';
     if (Number(r.data.size) > GH_READ_MAX) return 'الملف كبير (' + r.data.size + ' بايت) ومش هينفع يتقرا كله.';
@@ -743,11 +825,11 @@ async function ghRunStep(env, repo, branch, act, steps, budget) {
     if (!content) return 'مفيش محتوى في write.';
     if (content.length > GH_WRITE_MAX) return 'المحتوى كبير جدًا (' + content.length + ' حرف).';
     if (budget.files >= GH_FILES_MAX) return 'وصلت لحد ' + GH_FILES_MAX + ' ملفات في الطلب الواحد.';
-    const cur = await gh(env, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
+    const cur = await gh(env, token, 'GET', '/repos/' + repo + '/contents/' + encodeURI(path) + '?ref=' + encodeURIComponent(branch));
     if (!cur.ok && cur.status !== 404) return ghWhy(cur);
     const sha = cur.ok && cur.data && cur.data.sha ? cur.data.sha : '';
     const message = (typeof act.message === 'string' && act.message.trim() ? act.message.trim() : 'تعديل من Mo AI').slice(0, 200);
-    const put = await gh(env, 'PUT', '/repos/' + repo + '/contents/' + encodeURI(path), {
+    const put = await gh(env, token, 'PUT', '/repos/' + repo + '/contents/' + encodeURI(path), {
       message: message, content: b64Text(content), branch: branch, ...(sha ? { sha: sha } : {}),
     });
     if (!put.ok) { steps.push({ tool: 'write', path: path, ok: false }); return ghWhy(put); }
@@ -759,28 +841,131 @@ async function ghRunStep(env, repo, branch, act, steps, budget) {
   return 'أداة غير معروفة: ' + tool;
 }
 
+// --- GitHub OAuth -------------------------------------------------------------
+// The app asks for a consent link, the browser goes to GitHub, GitHub comes back to
+// /api/github/callback, and the token is stored against the account that started the flow.
+const GH_STATE_MINUTES = 15;
+
+function ghOauthReady(env) {
+  return typeof env.GITHUB_CLIENT_ID === 'string' && env.GITHUB_CLIENT_ID.trim().length > 5 &&
+    typeof env.GITHUB_CLIENT_SECRET === 'string' && env.GITHUB_CLIENT_SECRET.trim().length > 10;
+}
+
+function ghPage(title, message, ok) {
+  const color = ok ? '#d97757' : '#ef4444';
+  const html = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>' + title + '</title></head>' +
+    '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#131314;color:#e8e8e8;' +
+    'font-family:system-ui,-apple-system,\'Segoe UI\',Roboto,sans-serif;text-align:center;padding:24px">' +
+    '<div><div style="width:64px;height:64px;border-radius:50%;background:' + color + '22;display:grid;place-items:center;' +
+    'margin:0 auto 16px;font-size:30px;color:' + color + '">' + (ok ? '\u2713' : '!') + '</div>' +
+    '<h1 style="font-size:1.15rem;margin:0 0 8px">' + title + '</h1>' +
+    '<p style="color:#9a9a9a;line-height:1.8;margin:0">' + message + '</p></div></body></html>';
+  return new Response(html, { status: ok ? 200 : 400, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+async function handleGhStartLink(request, env, user) {
+  if (!ghOauthReady(env)) return json({ error: 'OAuth مش مضبوط على السيرفر.', code: 'nooauth' }, 400);
+  const state = randomHex(24);
+  const now = new Date();
+  const expires = new Date(now.getTime() + GH_STATE_MINUTES * 60000);
+  await env.DB.prepare('DELETE FROM gh_states WHERE expires < ?1').bind(now.toISOString()).run();
+  await env.DB.prepare('INSERT INTO gh_states (state, username, created, expires) VALUES (?1, ?2, ?3, ?4)')
+    .bind(state, user.username, now.toISOString(), expires.toISOString()).run();
+  return json({ url: new URL(request.url).origin + '/api/github/start?state=' + state });
+}
+
+async function handleGhStart(request, env) {
+  if (!ghOauthReady(env)) return ghPage('الربط مش مضبوط', 'السيرفر لسه محتاج إعدادات OAuth. جرّب تاني بعد شوية.', false);
+  const url = new URL(request.url);
+  const state = String(url.searchParams.get('state') || '');
+  const row = state ? await env.DB.prepare('SELECT username, expires FROM gh_states WHERE state = ?1').bind(state).first() : null;
+  if (!row || row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'افتح التطبيق تاني ودوس «ربط جيت هاب» من جديد.', false);
+  const redirect = url.origin + '/api/github/callback';
+  const target = 'https://github.com/login/oauth/authorize?client_id=' + encodeURIComponent(env.GITHUB_CLIENT_ID.trim()) +
+    '&redirect_uri=' + encodeURIComponent(redirect) + '&state=' + encodeURIComponent(state) + '&scope=repo';
+  return new Response(null, { status: 302, headers: { Location: target, 'Cache-Control': 'no-store' } });
+}
+
+async function ghExchangeCode(env, code, redirect) {
+  const res = await fetch('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': 'mo-ai-connector' },
+    body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID.trim(), client_secret: env.GITHUB_CLIENT_SECRET.trim(), code: code, redirect_uri: redirect }),
+  });
+  const data = await res.json().catch(() => null);
+  return data && typeof data.access_token === 'string' ? data.access_token : '';
+}
+
+async function handleGhCallback(request, env) {
+  const url = new URL(request.url);
+  const state = String(url.searchParams.get('state') || '');
+  const code = String(url.searchParams.get('code') || '');
+  if (!state || !code) return ghPage('الربط مكملش', 'جيت هاب رجّع بدون كود. افتح التطبيق وجرّب تاني.', false);
+  const row = await env.DB.prepare('SELECT username, expires FROM gh_states WHERE state = ?1').bind(state).first();
+  if (!row) return ghPage('الرابط انتهى', 'الرابط ده مستخدم قبل كده أو انتهت صلاحيته. ابدأ الربط من التطبيق تاني.', false);
+  await env.DB.prepare('DELETE FROM gh_states WHERE state = ?1').bind(state).run();
+  if (row.expires <= new Date().toISOString()) return ghPage('الرابط انتهى', 'خد وقتك أطول من اللازم. ابدأ الربط من التطبيق تاني.', false);
+  const token = await ghExchangeCode(env, code, url.origin + '/api/github/callback');
+  if (!token) return ghPage('الربط مكملش', 'جيت هاب رفض تبادل الكود. جرّب تاني من التطبيق.', false);
+  const me = await gh(env, token, 'GET', '/user');
+  if (!me.ok) return ghPage('الربط مكملش', 'التوكن وصل بس جيت هاب رفضه. جرّب تاني.', false);
+  try {
+    await ghSaveToken(env, row.username, token, (me.data && me.data.login) || '');
+  } catch (e) {
+    return ghPage('الربط مكملش', 'السيرفر مقدرش يحفظ التوكن. جرّب تاني بعد شوية.', false);
+  }
+  return ghPage('تم ربط جيت هاب', 'ارجع للتطبيق دلوقتي: دوس زر الرجوع في التلفون، وهتلاقي الحساب متصل. الصفحة دي مش محتاجة أي حاجة تانية.', true);
+}
+
+// The app only ever learns whether a token is connected and which GitHub login it belongs to.
 async function handleGhStatus(request, env, user) {
-  if (!user.admin) return json(GH_ADMIN_ONLY, 403);
-  if (!ghReady(env)) return json({ configured: false });
-  const r = await gh(env, 'GET', '/user');
-  if (!r.ok) return json({ configured: true, ok: false, error: ghWhy(r) });
-  return json({ configured: true, ok: true, login: (r.data && r.data.login) || '' });
+  const row = await env.DB.prepare('SELECT login, updated FROM connectors WHERE username = ?1 AND kind = ?2')
+    .bind(user.username, 'github').first();
+  return json({
+    connected: !!row,
+    login: row ? row.login : '',
+    mode: ghKeyMode(env),
+    oauth: ghOauthReady(env),
+    updated: row ? row.updated : '',
+  });
+}
+
+async function handleGhToken(request, env, user) {
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const token = typeof body.token === 'string' ? body.token.trim() : '';
+  if (token.length < GH_TOKEN_MIN || token.length > GH_TOKEN_MAX || /\s/.test(token)) {
+    return json({ error: 'التوكن شكله مش صح. انسخه كامل من جيت هاب.', code: 'token' }, 400);
+  }
+  const r = await gh(env, token, 'GET', '/user');
+  if (!r.ok) {
+    return json({ error: r.status === 401 ? 'جيت هاب رفض التوكن. اتأكد إنه متسجل صح ومش منتهي.' : ghWhy(r), code: 'token' }, 400);
+  }
+  const login = (r.data && r.data.login) || '';
+  await ghSaveToken(env, user.username, token, login);
+  return json({ connected: true, login: login, mode: ghKeyMode(env) });
+}
+
+async function handleGhDisconnect(request, env, user) {
+  await env.DB.prepare('DELETE FROM connectors WHERE username = ?1 AND kind = ?2').bind(user.username, 'github').run();
+  return json({ connected: false });
 }
 
 async function handleGhRepos(request, env, user) {
-  if (!user.admin) return json(GH_ADMIN_ONLY, 403);
-  if (!ghReady(env)) return json({ configured: false, repos: [] });
-  const r = await gh(env, 'GET', '/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member');
+  const saved = await ghLoadToken(env, user.username);
+  if (!saved) return json(GH_NO_TOKEN, 400);
+  const r = await gh(env, saved.token, 'GET', '/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member');
   if (!r.ok) return json({ error: ghWhy(r), code: 'github' }, 502);
   const repos = (Array.isArray(r.data) ? r.data : []).map(function (x) {
     return { full_name: x.full_name, private: !!x.private, branch: x.default_branch || 'main', updated: x.updated_at };
   });
-  return json({ configured: true, repos: repos });
+  return json({ connected: true, login: saved.login, repos: repos });
 }
 
 async function handleGhAgent(request, env, ctx, user) {
-  if (!user.admin) return json(GH_ADMIN_ONLY, 403);
-  if (!ghReady(env)) return json({ error: 'موصل جيت هاب مش مضبوط على السيرفر: لازم سر GITHUB_TOKEN في الـ Worker.', code: 'nogithub' }, 400);
+  const saved = await ghLoadToken(env, user.username);
+  if (!saved) return json(GH_NO_TOKEN, 400);
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
   const repo = String(body.repo || '').trim();
@@ -810,7 +995,7 @@ async function handleGhAgent(request, env, ctx, user) {
       const act = ghAction(text);
       if (!act) { answer = text; break; }
       if (act.tool.toLowerCase() === 'finish') { answer = typeof act.answer === 'string' ? act.answer.trim() : ''; break; }
-      const result = await ghRunStep(env, repo, branch, act, steps, budget);
+      const result = await ghRunStep(env, saved.token, repo, branch, act, steps, budget);
       messages.push({ role: 'assistant', content: text.slice(0, 4000) });
       messages.push({ role: 'user', content: 'نتيجة الأداة:\n' + String(result).slice(0, 30000) + '\n\nالخطوة التالية: كائن JSON واحد بس.' });
     }
@@ -884,6 +1069,9 @@ export default {
       if (url.pathname === '/api/models' && request.method === 'GET') {
         return json({ models: MODELS, imageModels: IMAGE_MODELS.map(function (m) { return { id: m.id, label: m.label, maker: m.maker, desc: m.desc }; }), dailyLimit: MESSAGE_LIMIT, imageLimit: IMG_LIMIT, unlimitedForAdmin: true });
       }
+      // GitHub OAuth: the browser navigates here without a session; the state value carries the account.
+      if (url.pathname === '/api/github/start' && request.method === 'GET') { await ensureSchema(env); return await handleGhStart(request, env); }
+      if (url.pathname === '/api/github/callback' && request.method === 'GET') { await ensureSchema(env); return await handleGhCallback(request, env); }
       if (url.pathname === '/api/auth/signup' && request.method === 'POST') { await ensureSchema(env); return await handleSignup(request, env); }
       if (url.pathname === '/api/auth/login' && request.method === 'POST') { await ensureSchema(env); return await handleLogin(request, env); }
       if (url.pathname === '/') return new Response('ok', { headers: CORS });
@@ -908,6 +1096,9 @@ export default {
         if (url.pathname === '/api/image' && request.method === 'POST') return await handleImage(request, env, ctx, user);
         if (url.pathname === '/api/image/edit' && request.method === 'POST') return await handleImageEdit(request, env, ctx, user);
         if (url.pathname === '/api/github/status' && request.method === 'GET') return await handleGhStatus(request, env, user);
+        if (url.pathname === '/api/github/start' && request.method === 'POST') return await handleGhStartLink(request, env, user);
+        if (url.pathname === '/api/github/token' && request.method === 'POST') return await handleGhToken(request, env, user);
+        if (url.pathname === '/api/github/token' && request.method === 'DELETE') return await handleGhDisconnect(request, env, user);
         if (url.pathname === '/api/github/repos' && request.method === 'GET') return await handleGhRepos(request, env, user);
         if (url.pathname === '/api/github/agent' && request.method === 'POST') return await handleGhAgent(request, env, ctx, user);
         return json({ error: 'غير موجود.' }, 404);

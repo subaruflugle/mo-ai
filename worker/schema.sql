@@ -39,3 +39,32 @@ CREATE TABLE IF NOT EXISTS turns (
   img      INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (username, turn)
 );
+
+-- Connectors: one row per account and kind. secret is the AES-256-GCM ciphertext of that
+-- account's own token (iv.ciphertext, base64); keyid says which key sealed it: 'secret'
+-- (the Worker secret CONNECTOR_KEY) or 'db' (the generated key kept in settings).
+CREATE TABLE IF NOT EXISTS connectors (
+  username TEXT NOT NULL,
+  kind     TEXT NOT NULL,          -- 'github'
+  secret   TEXT NOT NULL,
+  keyid    TEXT NOT NULL DEFAULT 'db',
+  login    TEXT NOT NULL DEFAULT '',
+  created  TEXT NOT NULL,
+  updated  TEXT NOT NULL,
+  PRIMARY KEY (username, kind)
+);
+
+-- Server-side settings: currently only the generated connector key used when the Worker has
+-- no CONNECTOR_KEY secret.
+CREATE TABLE IF NOT EXISTS settings (
+  name  TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+-- Pending GitHub OAuth flows: the state value ties the consent round trip to one account.
+CREATE TABLE IF NOT EXISTS gh_states (
+  state    TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  created  TEXT NOT NULL,
+  expires  TEXT NOT NULL
+);

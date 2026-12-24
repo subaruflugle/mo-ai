@@ -108,6 +108,8 @@ export default function MultiChatApp() {
   const [ghStatus, setGhStatus] = useState<GhStatus | null>(null)
   const [ghRepos, setGhRepos] = useState<GhRepo[]>([])
   const [ghBusy, setGhBusy] = useState(false)
+  // Typed by the user, sent once to the server and never stored on the device.
+  const [ghToken, setGhToken] = useState('')
   const [authed, setAuthed] = useState<boolean>(() => !!getToken())
   const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recSecs, setRecSecs] = useState(0)
@@ -227,19 +229,36 @@ export default function MultiChatApp() {
   useEffect(() => { saveTheme(themePref) }, [themePref])
   useEffect(() => { saveLang(lang) }, [lang])
   useEffect(() => { saveGh(gh) }, [gh])
-  // The connector is admin-only: its server state is asked for once, when the settings open.
+  // Coming back from GitHub's consent page: keep asking until the account shows as connected.
   useEffect(() => {
-    if (!unlimited || dialog?.t !== 'settings' || ghStatus) return
+    if (!authed || !account || ghStatus?.connected || dialog?.t !== 'settings') return
+    const id = setInterval(() => {
+      void (async () => {
+        try {
+          const res = await fetch(`${API_URL}/api/github/status`, { headers: authHeaders() })
+          if (!res.ok) return
+          const data = await res.json() as GhStatus
+          if (data.connected) { setGhStatus(data); flash(t.ghConnectedAs(data.login ?? '')) }
+        } catch { /* keep waiting */ }
+      })()
+    }, 5000)
+    return () => clearInterval(id)
+  }, [authed, account, ghStatus, dialog, t])
+
+  // Each account has its own GitHub connection: the app only asks whether this one is connected.
+  useEffect(() => {
+    if (!authed || !account) return
     let alive = true
     void (async () => {
       try {
         const res = await fetch(`${API_URL}/api/github/status`, { headers: authHeaders() })
-        const data = await res.json().catch(() => ({})) as GhStatus
-        if (alive) setGhStatus(res.ok ? data : { configured: false })
-      } catch { if (alive) setGhStatus({ configured: false }) }
+        if (!res.ok) return
+        const data = await res.json() as GhStatus
+        if (alive) setGhStatus(data)
+      } catch { /* offline: keep what we know */ }
     })()
     return () => { alive = false }
-  }, [unlimited, dialog, ghStatus])
+  }, [authed, account])
   useEffect(() => {
     const timer = setInterval(() => setNow(nowMs()), 30_000)
     return () => clearInterval(timer)
@@ -478,7 +497,7 @@ export default function MultiChatApp() {
     if (isImage) targets = imageSelected
     if (!text || targets.length === 0 || busy) return
     // The GitHub connector runs with one model: it is the one that drives the tool loop.
-    const useGh = gh.on && !!account?.admin && !isImage && images.length === 0
+    const useGh = gh.on && !!ghStatus?.connected && !isImage && images.length === 0
     if (useGh) targets = targets.slice(0, 1)
     if (images.length && !isImage) {
       const seeing = targets.filter(id => models.find(m => m.id === id)?.vision)
@@ -560,6 +579,44 @@ export default function MultiChatApp() {
   }
   function toggleModel(id: string) {
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  }
+  async function connectOauth() {
+    if (ghBusy) return
+    setGhBusy(true)
+    try {
+      const res = await fetch(`${API_URL}/api/github/start`, { method: 'POST', headers: authHeaders() })
+      const data = await res.json().catch(() => ({})) as { url?: string; error?: string }
+      if (!res.ok || !data.url) { flash(data.error || t.ghSaveFailed); return }
+      // Same WebView: GitHub asks for consent, then our callback page says to come back.
+      window.location.href = data.url
+    } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
+  }
+  async function connectGh() {
+    const token = ghToken.trim()
+    if (!token || ghBusy) return
+    setGhBusy(true)
+    try {
+      const res = await fetch(`${API_URL}/api/github/token`, {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ token }),
+      })
+      const data = await res.json().catch(() => ({})) as { connected?: boolean; login?: string; error?: string }
+      if (!res.ok || !data.connected) { flash(data.error || t.ghSaveFailed); return }
+      setGhStatus({ connected: true, login: data.login ?? '' })
+      setGhToken('')
+      setGh(g => ({ ...g, on: true }))
+      flash(t.ghConnectedAs(data.login ?? ''))
+    } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
+  }
+  async function disconnectGh() {
+    if (ghBusy) return
+    setGhBusy(true)
+    try {
+      await fetch(`${API_URL}/api/github/token`, { method: 'DELETE', headers: authHeaders() })
+      setGhStatus({ connected: false })
+      setGh(g => ({ ...g, on: false }))
+      setGhRepos([])
+      flash(t.ghRemoved)
+    } catch { flash(t.ghSaveFailed) } finally { setGhBusy(false) }
   }
   async function loadRepos() {
     if (ghBusy) return
@@ -654,7 +711,7 @@ export default function MultiChatApp() {
   useEffect(() => () => { clearInterval(recTimer.current); recorder.current?.stream.getTracks().forEach(tr => tr.stop()) }, [])
 
   const wordCount = countWords(prompt)
-  const ghOn = gh.on && unlimited && !imageMode
+  const ghOn = gh.on && !!ghStatus?.connected && !imageMode
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.includes(id))
   const imageChip = imageSelected.length === 0 ? t.pickModel : imageSelected.length === 1 ? labelOf(imageSelected[0]) : `${labelOf(imageSelected[0])} +${imageSelected.length - 1}`
@@ -897,7 +954,7 @@ export default function MultiChatApp() {
             <button type="button" className="mc-tool" aria-label={t.attach} disabled={attachments.length >= MAX_ATTACH || imageMode} onClick={() => fileRef.current?.click()}><IconImage /></button>
             <button type="button" className={`mc-tool${imageMode ? ' on' : ''}`} aria-label={t.imageMode} aria-pressed={imageMode}
               onClick={() => { setImageMode(v => !v); if (!imageMode) { setAttachments([]); flash(imageSelected.length ? t.imageWillUse(imageSelected.map(labelOf).join(', ')) : t.imageModeOn) } }}><IconSparkle /></button>
-            {unlimited && (
+            {ghStatus?.connected && (
               <button type="button" className={`mc-tool${ghOn ? ' on' : ''}`} aria-label={t.ghMode} aria-pressed={ghOn}
                 onClick={() => { setGh(g => ({ ...g, on: !ghOn })); flash(!ghOn ? t.ghOn(gh.repo || GITHUB_REPO) : t.ghOff) }}><IconCode /></button>
             )}
@@ -983,55 +1040,68 @@ export default function MultiChatApp() {
             <div className="mc-muted">{unlimited ? t.unlimitedAccount : t.limitAccount(dailyLimit)}</div>
           </div></div>
           <button type="button" className="mc-btn danger-text wide" onClick={() => void signOut()}>{t.logout}</button>
-          {unlimited && (
-            <>
-              <h3 className="mc-set-title">{t.ghTitle}</h3>
-              <ul className="mc-conns">
-                <li className="on">
-                  <span className="mc-conn-ic"><IconCode /></span>
-                  <span><b>{t.connGithub}</b><small dir="ltr">{gh.repo || GITHUB_REPO}</small></span>
-                  <em>{t.connReady}</em>
-                </li>
-                {[t.connCloudflare, t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
-                  <li key={name}><span className="mc-conn-ic"><IconPlus /></span><span><b>{name}</b></span><em>{t.connSoon}</em></li>
-                ))}
-              </ul>
-              <p className="mc-muted">{t.ghSoonHint}</p>
-              <p className="mc-muted">
-                {ghStatus === null ? '…' : ghStatus.configured
-                  ? (ghStatus.ok ? t.ghConnected(ghStatus.login ?? '') : t.ghBadToken)
-                  : t.ghNoToken}
-              </p>
-              {ghStatus && !ghStatus.configured && (
+          <>
+            <h3 className="mc-set-title">{t.ghTitle}</h3>
+            <ul className="mc-conns">
+              <li className={ghStatus?.connected ? 'on' : ''}>
+                <span className="mc-conn-ic"><IconCode /></span>
+                <span>
+                  <b>{t.connGithub}</b>
+                  <small dir="auto">{ghStatus?.connected ? (ghStatus.login ? '@' + ghStatus.login : t.connReady) : t.ghNotConnected}</small>
+                </span>
+                <em>{ghStatus?.connected ? t.connReady : t.ghOffShort}</em>
+              </li>
+              {[t.connCloudflare, t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
+                <li key={name}><span className="mc-conn-ic"><IconPlus /></span><span><b>{name}</b></span><em>{t.connSoon}</em></li>
+              ))}
+            </ul>
+            <p className="mc-muted">{t.ghSoonHint}</p>
+            {!ghStatus?.connected && ghStatus && (
+              ghStatus.oauth ? (
                 <div className="mc-howto">
-                  <p className="mc-muted mc-small">{t.ghTokenHow}</p>
-                  <code dir="ltr">Workers &amp; Pages → mo-ai-api → Settings → Variables and Secrets → Add → Secret</code>
-                  <code dir="ltr">Name: GITHUB_TOKEN</code>
-                  <code dir="ltr">Value: fine-grained token · Contents: Read and write</code>
+                  <p className="mc-muted mc-small">{t.ghOauthHint}</p>
+                  <button type="button" className="mc-btn primary wide" disabled={ghBusy} onClick={() => void connectOauth()}>
+                    {ghBusy ? t.ghLoadingRepos : t.ghConnectOauth}
+                  </button>
                 </div>
-              )}
-              <label className="mc-field-label" htmlFor="gh-repo">{t.ghRepo}</label>
-              <input id="gh-repo" className="mc-field" dir="ltr" value={gh.repo} placeholder={GITHUB_REPO}
-                onChange={e => setGh(g => ({ ...g, repo: e.target.value.trim() }))} />
-              <label className="mc-field-label" htmlFor="gh-branch">{t.ghBranch}</label>
-              <input id="gh-branch" className="mc-field" dir="ltr" value={gh.branch}
-                onChange={e => setGh(g => ({ ...g, branch: e.target.value.trim() || 'main' }))} />
-              <button type="button" className="mc-btn wide" disabled={ghBusy} onClick={() => void loadRepos()}>
-                {ghBusy ? t.ghLoadingRepos : t.ghLoadRepos}
-              </button>
-              {ghRepos.length > 0 && (
-                <ul className="mc-ghrepos">
-                  {ghRepos.map(r => (
-                    <li key={r.full_name}>
-                      <button type="button" className={r.full_name === gh.repo ? 'on' : ''} onClick={() => setGh(g => ({ ...g, repo: r.full_name, branch: r.branch || 'main' }))}>
-                        <span dir="ltr">{r.full_name}</span>{r.private ? <small> · private</small> : null}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </>
-          )}
+              ) : (
+                <div className="mc-howto">
+                  <p className="mc-muted mc-small">{t.ghTokenHint}</p>
+                  <input className="mc-field" dir="ltr" type="password" autoComplete="off" spellCheck={false}
+                    value={ghToken} placeholder="github_pat_..." onChange={e => setGhToken(e.target.value.trim())} />
+                  <button type="button" className="mc-btn primary wide" disabled={ghBusy || ghToken.length < 20} onClick={() => void connectGh()}>
+                    {ghBusy ? t.ghLoadingRepos : t.ghConnect}
+                  </button>
+                </div>
+              )
+            )}
+            {ghStatus?.connected && (
+              <>
+                <p className="mc-muted">{t.ghConnectedAs(ghStatus.login ?? '')}</p>
+                <label className="mc-field-label" htmlFor="gh-repo">{t.ghRepo}</label>
+                <input id="gh-repo" className="mc-field" dir="ltr" value={gh.repo} placeholder={GITHUB_REPO}
+                  onChange={e => setGh(g => ({ ...g, repo: e.target.value.trim() }))} />
+                <label className="mc-field-label" htmlFor="gh-branch">{t.ghBranch}</label>
+                <input id="gh-branch" className="mc-field" dir="ltr" value={gh.branch}
+                  onChange={e => setGh(g => ({ ...g, branch: e.target.value.trim() || 'main' }))} />
+                <button type="button" className="mc-btn wide" disabled={ghBusy} onClick={() => void loadRepos()}>
+                  {ghBusy ? t.ghLoadingRepos : t.ghLoadRepos}
+                </button>
+                {ghRepos.length > 0 && (
+                  <ul className="mc-ghrepos">
+                    {ghRepos.map(r => (
+                      <li key={r.full_name}>
+                        <button type="button" className={r.full_name === gh.repo ? 'on' : ''} onClick={() => setGh(g => ({ ...g, repo: r.full_name, branch: r.branch || 'main' }))}>
+                          <span dir="ltr">{r.full_name}</span>{r.private ? <small> · private</small> : null}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <button type="button" className="mc-btn wide danger-text mc-disconnect" disabled={ghBusy} onClick={() => void disconnectGh()}>{t.ghDisconnect}</button>
+              </>
+            )}
+          </>
           <h3 className="mc-set-title">{t.about}</h3>
           <div className="mc-about-row"><img src={logo} alt="" /><div><b>{APP_NAME}</b><div className="mc-muted">{t.version(CURRENT_BUILD)}</div></div></div>
           <p className="mc-muted">{unlimited ? t.aboutTextUnlimited(models.length) : t.aboutText(models.length, dailyLimit)}</p>

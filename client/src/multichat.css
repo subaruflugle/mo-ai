@@ -299,3 +299,4 @@
 .mc-ghsteps code { background:var(--card); padding:2px 6px; border-radius:6px; direction:ltr; unicode-bidi:isolate; font-size:.76rem; }
 .mc-ghsteps a { color:var(--accent) !important; text-decoration:none; }
 .mc-howto code { display:block; margin:6px 0; padding:8px 10px; border-radius:10px; background:var(--card); border:1px solid var(--line); font-size:.74rem; line-height:1.5; word-break:break-word; }
+.mc-disconnect { margin-top:10px; }
