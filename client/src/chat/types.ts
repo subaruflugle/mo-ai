@@ -17,26 +17,6 @@ export interface GhRepo { full_name: string; private?: boolean; branch?: string 
 
 export interface GhStatus { connected: boolean; needsReconnect?: boolean; login?: string; repo?: string; branch?: string; mode?: string; oauth?: boolean; updated?: string }
 
-export interface CfStatus {
-  connected: boolean
-  needsReconnect?: boolean
-  account?: string
-  accountId?: string
-  scopes?: string
-  oauth?: boolean
-  mode?: string
-  updated?: string
-}
-
-/** One Worker on the connected Cloudflare account. */
-export interface CfWorker { name: string; modified?: string; created?: string }
-/** One Pages project on the connected Cloudflare account. */
-export interface CfPage { name: string; domain?: string; updated?: string }
-/** One KV namespace on the connected Cloudflare account. */
-export interface CfKv { id: string; title: string }
-/** The last deployment of one Worker. */
-export interface CfDeploy { id?: string; created?: string; source?: string; author?: string; message?: string; versions?: number }
-
 export interface Draft {
   status: 'loading' | 'done' | 'error'
   text?: string

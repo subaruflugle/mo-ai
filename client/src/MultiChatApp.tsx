@@ -5,7 +5,7 @@ import remarkGfm from 'remark-gfm'
 import { APP_NAME, GITHUB_REPO } from './lib/app-config'
 import { CURRENT_BUILD } from './lib/updater'
 import logo from './assets/logo.png'
-import type { CfStatus, Answer, Conversation, Draft, GhRepo, GhStatus, GhStep, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
+import type { Answer, Conversation, Draft, GhRepo, GhStatus, GhStep, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
 import { clampWords, clockTime, countWords, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
 import { MAX_MESSAGE_WORDS, STRINGS } from './chat/i18n'
 import type { Lang } from './chat/i18n'
@@ -16,7 +16,6 @@ import {
 import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
 import AuthScreen from './AuthScreen'
 import { authHeaders, currentAccount, getToken, signOutLocal, storeAccount } from './lib/auth'
-import CloudflareCard from './CloudflareCard'
 import type { Account } from './lib/auth'
 import {
   IconArrowUp, IconAsk, IconBulb, IconChat, IconCheck, IconClose, IconCode, IconCopy, IconEdit, IconFolder, IconGear,
@@ -109,9 +108,7 @@ export default function MultiChatApp() {
   const [ghStatus, setGhStatus] = useState<GhStatus | null>(null)
   const [ghRepos, setGhRepos] = useState<GhRepo[]>([])
   const [ghBusy, setGhBusy] = useState(false)
-  const [cfStatus, setCfStatus] = useState<CfStatus | null>(null)
-  const [cfBusy, setCfBusy] = useState(false)
-  const [scopeNeed, setScopeNeed] = useState<{ provider: 'github' | 'cloudflare'; label: string } | null>(null)
+  const [scopeNeed, setScopeNeed] = useState<{ provider: 'github'; label: string } | null>(null)
   const ghConnectedRef = useRef(false)
   const [authed, setAuthed] = useState<boolean>(() => !!getToken())
   const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
@@ -247,17 +244,6 @@ export default function MultiChatApp() {
     } catch { return null }
   }, [])
 
-  // The Cloudflare connection is server-owned too: the row and the card read the same value.
-  const refreshCfStatus = useCallback(async (): Promise<CfStatus | null> => {
-    try {
-      const res = await fetch(`${API_URL}/api/cloudflare/status`, { headers: authHeaders() })
-      if (!res.ok) return null
-      const data = await res.json() as CfStatus
-      setCfStatus(data)
-      return data
-    } catch { return null }
-  }, [])
-
   // Coming back from GitHub's consent page, and any change made on the server while the sheet is
   // open: keep asking, and take the answer in both directions (connected and disconnected).
   useEffect(() => {
@@ -267,18 +253,16 @@ export default function MultiChatApp() {
       void refreshGhStatus().then(data => {
         if (data?.connected && !was) flash(t.ghConnectedAs(data.login ?? ''))
       })
-      void refreshCfStatus()
     }, 5000)
     return () => clearInterval(id)
-  }, [authed, account, dialog, t, refreshGhStatus, refreshCfStatus])
+  }, [authed, account, dialog, t, refreshGhStatus])
 
   // Each account has its own GitHub connection: the app only asks whether this one is connected.
   useEffect(() => {
     if (!authed || !account) return
     // eslint-disable-next-line react-hooks/set-state-in-effect -- first read of a server-owned value
     void refreshGhStatus()
-    void refreshCfStatus()
-  }, [authed, account, refreshGhStatus, refreshCfStatus])
+  }, [authed, account, refreshGhStatus])
   useEffect(() => {
     const timer = setInterval(() => setNow(nowMs()), 30_000)
     return () => clearInterval(timer)
@@ -629,17 +613,6 @@ export default function MultiChatApp() {
         body: JSON.stringify({ repo, branch }),
       })
     } catch { /* the picker still works for this session */ }
-  }
-
-  async function connectCf() {
-    if (cfBusy) return
-    setCfBusy(true)
-    try {
-      const res = await fetch(`${API_URL}/api/cloudflare/start`, { method: 'POST', headers: authHeaders() })
-      const data = await res.json().catch(() => ({})) as { url?: string; error?: string }
-      if (!res.ok || !data.url) { flash(data.error || t.ghSaveFailed); return }
-      window.location.href = data.url
-    } catch { flash(t.ghSaveFailed) } finally { setCfBusy(false) }
   }
 
   async function disconnectGh() {
@@ -1147,21 +1120,7 @@ export default function MultiChatApp() {
                   </button>
                 )}
               </li>
-              <li className={cfStatus?.connected ? 'on' : ''}>
-                <span className="mc-conn-ic"><IconSparkle /></span>
-                <span>
-                  <b>{t.connCloudflare}</b>
-                  <small dir="auto">{cfStatus?.connected ? (cfStatus.account || t.connReady) : t.cfNotConnected}</small>
-                </span>
-                {cfStatus?.connected && !cfStatus.needsReconnect ? (
-                  <em className="mc-conn-on">{t.connReady}</em>
-                ) : (
-                  <button type="button" className="mc-btn primary mc-conn-btn" disabled={cfBusy || !cfStatus} onClick={() => void connectCf()}>
-                    {cfStatus?.needsReconnect ? t.ghReconnectShort : t.connLink}
-                  </button>
-                )}
-              </li>
-              {[t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
+              {[t.connWeb].map(name => (
                 <li key={name}><span className="mc-conn-ic"><IconPlus /></span><span><b>{name}</b></span><em>{t.connSoon}</em></li>
               ))}
             </ul>
@@ -1196,11 +1155,6 @@ export default function MultiChatApp() {
               </>
             )}
           </>
-          <>
-            {cfStatus?.connected && <h3 className="mc-set-title">{t.connCloudflare}</h3>}
-            <CloudflareCard key={cfStatus?.accountId || cfStatus?.account || 'cf'} t={t} flash={flash} status={cfStatus} onRefresh={refreshCfStatus}
-              onScopeNeeded={(label: string) => setScopeNeed({ provider: 'cloudflare', label })} />
-          </>
           <h3 className="mc-set-title">{t.about}</h3>
           <div className="mc-about-row"><img src={logo} alt="" /><div><b>{APP_NAME}</b><div className="mc-muted">{t.version(CURRENT_BUILD)}</div></div></div>
           <p className="mc-muted">{unlimited ? t.aboutTextUnlimited(models.length) : t.aboutText(models.length, dailyLimit)}</p>
@@ -1212,12 +1166,7 @@ export default function MultiChatApp() {
           <p className="mc-muted">{t.scopeBody(scopeNeed.label)}</p>
           <div className="mc-modal-actions">
             <button type="button" className="mc-btn" onClick={() => setScopeNeed(null)}>{t.scopeLater}</button>
-            <button type="button" className="mc-btn primary" onClick={() => {
-              const provider = scopeNeed.provider
-              setScopeNeed(null)
-              if (provider === 'github') void connectOauth()
-              else void connectCf()
-            }}>{t.scopeApprove}</button>
+            <button type="button" className="mc-btn primary" onClick={() => { setScopeNeed(null); void connectOauth() }}>{t.scopeApprove}</button>
           </div>
         </Modal>
       )}

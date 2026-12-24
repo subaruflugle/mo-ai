@@ -307,11 +307,5 @@
 .mc-ghconfirm-what { margin:0 0 4px; font-weight:600; }
 .mc-ghconfirm-actions { display:flex; gap:8px; margin-top:10px; }
 .mc-ghconfirm-actions .mc-btn { flex:1; padding:10px 12px; }
-
-/* Cloudflare connector, inside the settings sheet */
-.mc-cf { display: grid; gap: 8px; }
-.mc-cf select.mc-field { width: 100%; background: var(--mc-field, rgba(127,127,127,.12)); color: inherit; }
-.mc-cf textarea.mc-code { width: 100%; resize: vertical; font-size: .8rem; }
-.mc-cf pre.mc-code { margin: 0; max-height: 160px; overflow: auto; white-space: pre-wrap; }
 .mc-conns .mc-conn-btn { padding: 6px 14px; font-size: .82rem; border-radius: 999px; white-space: nowrap; min-width: 0; }
 .mc-conns .mc-conn-on { font-size: .78rem; opacity: .85; }
