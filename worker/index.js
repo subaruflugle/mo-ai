@@ -884,28 +884,6 @@ function ghPage(title, message, ok) {
 //                                                             401 = they are not
 //   POST github.com/login/oauth/access_token with a bogus code -> the exact error string
 // A client id is public (it sits in the authorize URL), so it is safe to report.
-async function ghAppInfo(env) {
-  const id = env.GITHUB_CLIENT_ID.trim();
-  const secret = env.GITHUB_CLIENT_SECRET.trim();
-  try {
-    const res = await fetch(GH_API + '/applications/' + encodeURIComponent(id), {
-      headers: {
-        Authorization: 'Basic ' + btoa(id + ':' + secret),
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'mo-ai-connector',
-      },
-    });
-    const data = await res.json().catch(() => null);
-    return {
-      status: res.status,
-      name: (data && data.name) || '',
-      callbacks: data && Array.isArray(data.callback_urls) ? data.callback_urls : [],
-      message: (data && data.message) || '',
-    };
-  } catch (e) { return { status: 0, name: '', callbacks: [], message: String((e && e.message) || '') }; }
-}
-
 async function ghTokenProbe(env, redirectUri) {
   try {
     const res = await fetch('https://github.com/login/oauth/access_token', {
@@ -929,14 +907,16 @@ async function ghTokenProbe(env, redirectUri) {
   } catch (e) { return { status: 0, error: 'fetch-failed', description: String((e && e.message) || ''), gotToken: false }; }
 }
 
-// 'ok' | 'bad' | 'missing' | 'unknown'
+// 'ok' | 'callback' | 'bad' | 'missing' | 'unknown', judged only by GitHub's token endpoint:
+// bad_verification_code means the id and secret are a working pair, incorrect_client_credentials
+// means they are not, redirect_uri_mismatch means the pair works but the callback does not match.
+// Anything else is 'unknown' and the user is allowed to try anyway: this check must never be
+// the thing that stops a connect attempt.
 async function ghCheckCredentials(env, request) {
   if (!ghOauthReady(env)) return 'missing';
-  const app = await ghAppInfo(env);
-  if (app.status === 200) return 'ok';
-  if (app.status === 401 || app.status === 404) return 'bad';
   const probe = await ghTokenProbe(env, ghRedirectUri(request));
-  if (probe.gotToken || probe.error === 'bad_verification_code' || probe.error === 'redirect_uri_mismatch') return 'ok';
+  if (probe.gotToken || probe.error === 'bad_verification_code') return 'ok';
+  if (probe.error === 'redirect_uri_mismatch') return 'callback';
   if (probe.error === 'incorrect_client_credentials') return 'bad';
   return 'unknown';
 }
@@ -947,10 +927,12 @@ async function handleGhDiag(request, env) {
   if (wait) return json({ error: 'طلبات كثيرة خلال دقيقة.', code: 'rate', retryAfter: wait }, 429, wait);
   const id = typeof env.GITHUB_CLIENT_ID === 'string' ? env.GITHUB_CLIENT_ID.trim() : '';
   const secret = typeof env.GITHUB_CLIENT_SECRET === 'string' ? env.GITHUB_CLIENT_SECRET.trim() : '';
-  const app = await ghAppInfo(env);
   const redirectUri = ghRedirectUri(request);
   const probe = await ghTokenProbe(env, redirectUri);
-  const norm = function (u) { return String(u || '').replace(/\/+$/, ''); };
+  const verdict = probe.gotToken || probe.error === 'bad_verification_code' ? 'ok'
+    : probe.error === 'redirect_uri_mismatch' ? 'callback'
+      : probe.error === 'incorrect_client_credentials' ? 'bad'
+        : 'unknown';
   return json({
     oauthConfigured: ghOauthReady(env),
     clientId: id,
@@ -959,20 +941,20 @@ async function handleGhDiag(request, env) {
     clientIdHasWhitespace: typeof env.GITHUB_CLIENT_ID === 'string' && env.GITHUB_CLIENT_ID !== env.GITHUB_CLIENT_ID.trim(),
     secretLength: secret.length,
     secretShapeOk: /^[0-9a-f]{40}$/i.test(secret),
-    credentials: app.status === 200 ? 'ok' : (app.status === 401 || app.status === 404 ? 'bad' : 'unknown'),
-    app: { status: app.status, name: app.name, callbacks: app.callbacks, message: app.message },
+    credentials: verdict,
     token: probe,
     redirectUri: redirectUri,
     redirectUriSentByExchange: probe && probe.sentRedirectUri ? probe.sentRedirectUri : redirectUri,
-    callbackRegistered: app.callbacks.map(norm).indexOf(norm(redirectUri)) >= 0,
     connectorKey: ghKeyMode(env),
   });
 }
 
 async function handleGhStartLink(request, env, user) {
   if (!ghOauthReady(env)) return json({ error: 'OAuth مش مضبوط على السيرفر.', code: 'nooauth' }, 400);
-  const check = await ghCheckCredentials(env, request);
-  if (check === 'bad') return json({ error: 'إعدادات جيت هاب على السيرفر غلط: جيت هاب رفض الـ client id أو الـ secret. لازم يتصححوا قبل الربط.', code: 'credentials' }, 400);
+  // Only a definitive rejection stops the attempt; everything else lets him try.
+  if ((await ghCheckCredentials(env, request)) === 'bad') {
+    return json({ error: 'جيت هاب رفض الـ client id أو الـ secret. لازم يتصححوا قبل الربط.', code: 'credentials' }, 400);
+  }
   const state = randomHex(24);
   const now = new Date();
   const expires = new Date(now.getTime() + GH_STATE_MINUTES * 60000);
