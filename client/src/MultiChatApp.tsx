@@ -2,15 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { APP_NAME } from './lib/app-config'
+import { APP_NAME, GITHUB_REPO } from './lib/app-config'
 import { CURRENT_BUILD } from './lib/updater'
 import logo from './assets/logo.png'
-import type { Answer, Conversation, Draft, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
+import type { Answer, Conversation, Draft, GhRepo, GhStatus, GhStep, ModelInfo, Msg, Project, ThemePref, Turn } from './chat/types'
 import { clampWords, clockTime, countWords, formatWait, historyMessages, mergePrompt, nextUtcMidnight, pickSynthesizers, sortConversations, titleFrom } from './chat/logic'
 import { MAX_MESSAGE_WORDS, STRINGS } from './chat/i18n'
 import type { Lang } from './chat/i18n'
 import {
-  getUid, loadBlocked, loadImageSelected, saveImageSelected, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
+  getUid, loadBlocked, loadGh, loadImageSelected, saveGh, saveImageSelected, loadConversations, loadCurrent, loadLang, loadProjects, loadSelected, loadTheme,
   randomId, saveBlocked, saveConversations, saveCurrent, saveLang, saveProjects, saveSelected, saveTheme,
 } from './chat/store'
 import { CodeBlock, ConfirmDialog, ConvRow, Modal, TextDialog } from './chat/parts'
@@ -104,6 +104,10 @@ export default function MultiChatApp() {
   const [attachments, setAttachments] = useState<string[]>([])
   const [imageMode, setImageMode] = useState(false)
   const [account, setAccount] = useState<Account | null>(() => currentAccount())
+  const [gh, setGh] = useState(() => loadGh())
+  const [ghStatus, setGhStatus] = useState<GhStatus | null>(null)
+  const [ghRepos, setGhRepos] = useState<GhRepo[]>([])
+  const [ghBusy, setGhBusy] = useState(false)
   const [authed, setAuthed] = useState<boolean>(() => !!getToken())
   const [rec, setRec] = useState<'idle' | 'recording' | 'transcribing'>('idle')
   const [recSecs, setRecSecs] = useState(0)
@@ -222,6 +226,20 @@ export default function MultiChatApp() {
   useEffect(() => { saveBlocked(blocked) }, [blocked])
   useEffect(() => { saveTheme(themePref) }, [themePref])
   useEffect(() => { saveLang(lang) }, [lang])
+  useEffect(() => { saveGh(gh) }, [gh])
+  // The connector is admin-only: its server state is asked for once, when the settings open.
+  useEffect(() => {
+    if (!unlimited || dialog?.t !== 'settings' || ghStatus) return
+    let alive = true
+    void (async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/github/status`, { headers: authHeaders() })
+        const data = await res.json().catch(() => ({})) as GhStatus
+        if (alive) setGhStatus(res.ok ? data : { configured: false })
+      } catch { if (alive) setGhStatus({ configured: false }) }
+    })()
+    return () => { alive = false }
+  }, [unlimited, dialog, ghStatus])
   useEffect(() => {
     const timer = setInterval(() => setNow(nowMs()), 30_000)
     return () => clearInterval(timer)
@@ -333,6 +351,36 @@ export default function MultiChatApp() {
     }
   }
 
+  // The GitHub connector: the Worker runs the tool loop (list/read/write) and returns the steps it took.
+  async function callGithub(instruction: string, modelId: string, repo: string, branch: string, turnId: string): Promise<CallResult & { steps?: GhStep[] }> {
+    const controller = new AbortController()
+    aborters.current.add(controller)
+    try {
+      const res = await fetch(`${API_URL}/api/github/agent`, {
+        method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ uid, model: modelId, repo, branch, instruction, turn: turnId }), signal: controller.signal,
+      })
+      if (res.status === 401) { endSession(); return { ok: false, error: t.sessionExpired, code: 'auth' } }
+      const data = await res.json().catch(() => ({})) as {
+        answer?: string; steps?: GhStep[]; error?: string; code?: string; retryAfter?: number; ms?: number; remaining?: number; limit?: number
+      }
+      if (typeof data.remaining === 'number') {
+        const limit = data.limit ?? dailyLimit
+        setUsed(prev => ({ ...prev, '*': Math.max(0, limit - data.remaining!) }))
+      }
+      if (!res.ok || !data.answer) {
+        const wait = Number(data.retryAfter ?? res.headers.get('Retry-After')) || 0
+        return { ok: false, error: data.error || '—', code: data.code, retryAt: wait > 0 ? nowMs() + wait * 1000 : undefined }
+      }
+      return { ok: true, text: data.answer, ms: data.ms ?? 0, steps: Array.isArray(data.steps) ? data.steps : [] }
+    } catch (error) {
+      if (controller.signal.aborted) return { ok: false, error: '—', code: 'aborted' }
+      return { ok: false, error: error instanceof TypeError ? 'No connection' : (error instanceof Error ? error.message : 'Error') }
+    } finally {
+      aborters.current.delete(controller)
+    }
+  }
+
   async function runTurn(convId: string, turn: Turn, history: Msg[]) {
     const question: Msg = { role: 'user', content: turn.prompt, ...(turn.images?.length ? { images: turn.images } : {}) }
     const targets = turn.models
@@ -345,6 +393,15 @@ export default function MultiChatApp() {
       if (images.length) { setAnswer(convId, turn.id, { status: 'done', images, text: '' }); return }
       const first = results.find(x => !x.r.ok)?.r as { error: string; retryAt?: number } | undefined
       setAnswer(convId, turn.id, { status: 'error', error: first?.error ?? '—', retryAt: first?.retryAt })
+      return
+    }
+
+    if (turn.gh) {
+      setAnswer(convId, turn.id, { status: 'loading', phase: 'drafting' })
+      const id = targets[0]
+      const r = await callGithub(turn.prompt, id, turn.repo || gh.repo || GITHUB_REPO, gh.branch || 'main', turn.id)
+      if (r.ok) setAnswer(convId, turn.id, { status: 'done', text: r.text, by: [id], steps: r.steps ?? [] })
+      else if (r.code !== 'aborted') setAnswer(convId, turn.id, { status: 'error', error: r.error, retryAt: r.retryAt })
       return
     }
 
@@ -420,6 +477,9 @@ export default function MultiChatApp() {
     let targets = selected.filter(id => blockedUntil(id) <= nowMs() && (used[id] ?? 0) < dailyLimit)
     if (isImage) targets = imageSelected
     if (!text || targets.length === 0 || busy) return
+    // The GitHub connector runs with one model: it is the one that drives the tool loop.
+    const useGh = gh.on && !!account?.admin && !isImage && images.length === 0
+    if (useGh) targets = targets.slice(0, 1)
     if (images.length && !isImage) {
       const seeing = targets.filter(id => models.find(m => m.id === id)?.vision)
       if (seeing.length === 0) { flash(t.needVision); return }
@@ -445,6 +505,7 @@ export default function MultiChatApp() {
     startTurn(convId, text, targets, undefined, {
       ...(images.length && !isImage ? { images } : {}),
       ...(isImage ? { kind: 'image' as const } : {}),
+      ...(useGh ? { gh: true, repo: gh.repo || GITHUB_REPO } : {}),
     })
   }
 
@@ -499,6 +560,18 @@ export default function MultiChatApp() {
   }
   function toggleModel(id: string) {
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id])
+  }
+  async function loadRepos() {
+    if (ghBusy) return
+    setGhBusy(true)
+    try {
+      const res = await fetch(`${API_URL}/api/github/repos`, { headers: authHeaders() })
+      const data = await res.json().catch(() => ({})) as { repos?: GhRepo[]; error?: string }
+      if (!res.ok) { flash(data.error || t.ghReposFailed); return }
+      const list = Array.isArray(data.repos) ? data.repos : []
+      setGhRepos(list)
+      if (list.length === 0) flash(t.ghReposEmpty)
+    } catch { flash(t.ghReposFailed) } finally { setGhBusy(false) }
   }
   async function signOut() {
     try { await fetch(`${API_URL}/api/auth/logout`, { method: 'POST', headers: authHeaders() }) } catch { /* best effort */ }
@@ -581,6 +654,7 @@ export default function MultiChatApp() {
   useEffect(() => () => { clearInterval(recTimer.current); recorder.current?.stream.getTracks().forEach(tr => tr.stop()) }, [])
 
   const wordCount = countWords(prompt)
+  const ghOn = gh.on && unlimited && !imageMode
   const selectableIds = models.filter(m => usable(m.id)).map(m => m.id)
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => selected.includes(id))
   const imageChip = imageSelected.length === 0 ? t.pickModel : imageSelected.length === 1 ? labelOf(imageSelected[0]) : `${labelOf(imageSelected[0])} +${imageSelected.length - 1}`
@@ -676,6 +750,7 @@ export default function MultiChatApp() {
                   <div className="mc-by">
                     <img src={logo} alt="" /><b>{APP_NAME}</b><span>·</span>
                     <em dir="ltr">{(turn.kind !== 'image' && a.status === 'done' && a.by?.length ? a.by : turn.models).map(labelOf).join(' + ')}</em>
+                    {turn.gh && <span className="mc-ghrepo" dir="ltr">{turn.repo}</span>}
                   </div>
                   {a.status === 'loading' && (
                     <div className="mc-loading" role="status">
@@ -706,6 +781,15 @@ export default function MultiChatApp() {
                               <figcaption dir="ltr">{labelOf(im.id)} · <a href={im.src} download={`${APP_NAME}-${im.id.split('/').pop()}.jpg`}>{t.download}</a></figcaption>
                             </figure>
                           ))}</div>
+                        : null}
+                      {a.steps?.length
+                        ? <ul className="mc-ghsteps">{a.steps.map((s, i) => (
+                            <li key={`${s.tool}-${s.path}-${i}`} className={s.ok ? '' : 'bad'}>
+                              <span className="k">{s.ok ? (s.tool === 'write' ? t.ghWrote : s.tool === 'read' ? t.ghRead : t.ghListed) : t.ghFailed}</span>
+                              <code dir="ltr">{s.path}</code>
+                              {s.url ? <a href={s.url} target="_blank" rel="noreferrer">{t.ghCommit} ↗</a> : null}
+                            </li>
+                          ))}</ul>
                         : null}
                       <div className="mc-actions">
                         {a.text
@@ -782,12 +866,19 @@ export default function MultiChatApp() {
               ))}
             </div>
           )}
+          {ghOn && (
+            <div className="mc-ghbar">
+              <IconCode />
+              <span dir="ltr">{gh.repo || GITHUB_REPO}</span>
+              <button type="button" onClick={() => setDialog({ t: 'settings' })}>{t.ghChange}</button>
+            </div>
+          )}
           {rec === 'idle' ? (
             <textarea
               ref={taRef}
               value={prompt}
               onChange={e => setPrompt(clampWords(e.target.value, MAX_MESSAGE_WORDS))}
-              placeholder={imageMode ? t.imagePlaceholder : activeSelected.length ? t.placeholder : t.pickModelFirst}
+              placeholder={imageMode ? t.imagePlaceholder : ghOn ? t.ghPlaceholder : activeSelected.length ? t.placeholder : t.pickModelFirst}
               rows={1}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } }}
             />
@@ -806,6 +897,10 @@ export default function MultiChatApp() {
             <button type="button" className="mc-tool" aria-label={t.attach} disabled={attachments.length >= MAX_ATTACH || imageMode} onClick={() => fileRef.current?.click()}><IconImage /></button>
             <button type="button" className={`mc-tool${imageMode ? ' on' : ''}`} aria-label={t.imageMode} aria-pressed={imageMode}
               onClick={() => { setImageMode(v => !v); if (!imageMode) { setAttachments([]); flash(imageSelected.length ? t.imageWillUse(imageSelected.map(labelOf).join(', ')) : t.imageModeOn) } }}><IconSparkle /></button>
+            {unlimited && (
+              <button type="button" className={`mc-tool${ghOn ? ' on' : ''}`} aria-label={t.ghMode} aria-pressed={ghOn}
+                onClick={() => { setGh(g => ({ ...g, on: !ghOn })); flash(!ghOn ? t.ghOn(gh.repo || GITHUB_REPO) : t.ghOff) }}><IconCode /></button>
+            )}
             <button type="button" className="mc-model-chip" onClick={() => setSheet(true)} aria-haspopup="dialog"><span dir="auto">{chipLabel}</span> <i>▾</i></button>
             {wordCount > MAX_MESSAGE_WORDS - 1000 && <span className="mc-count">{t.charCount(wordCount, MAX_MESSAGE_WORDS)}</span>}
             <button type="button" className={`mc-tool${rec !== 'idle' ? ' rec' : ''}`} aria-label={t.mic} disabled={rec === 'transcribing' || busy} onClick={() => (rec === 'recording' ? stopRecording(false) : void startRecording())}><IconMic /></button>
@@ -888,6 +983,55 @@ export default function MultiChatApp() {
             <div className="mc-muted">{unlimited ? t.unlimitedAccount : t.limitAccount(dailyLimit)}</div>
           </div></div>
           <button type="button" className="mc-btn danger-text wide" onClick={() => void signOut()}>{t.logout}</button>
+          {unlimited && (
+            <>
+              <h3 className="mc-set-title">{t.ghTitle}</h3>
+              <ul className="mc-conns">
+                <li className="on">
+                  <span className="mc-conn-ic"><IconCode /></span>
+                  <span><b>{t.connGithub}</b><small dir="ltr">{gh.repo || GITHUB_REPO}</small></span>
+                  <em>{t.connReady}</em>
+                </li>
+                {[t.connCloudflare, t.connWeb, t.connDrive, t.connGmail, t.connCalendar].map(name => (
+                  <li key={name}><span className="mc-conn-ic"><IconPlus /></span><span><b>{name}</b></span><em>{t.connSoon}</em></li>
+                ))}
+              </ul>
+              <p className="mc-muted">{t.ghSoonHint}</p>
+              <p className="mc-muted">
+                {ghStatus === null ? '…' : ghStatus.configured
+                  ? (ghStatus.ok ? t.ghConnected(ghStatus.login ?? '') : t.ghBadToken)
+                  : t.ghNoToken}
+              </p>
+              {ghStatus && !ghStatus.configured && (
+                <div className="mc-howto">
+                  <p className="mc-muted mc-small">{t.ghTokenHow}</p>
+                  <code dir="ltr">Workers &amp; Pages → mo-ai-api → Settings → Variables and Secrets → Add → Secret</code>
+                  <code dir="ltr">Name: GITHUB_TOKEN</code>
+                  <code dir="ltr">Value: fine-grained token · Contents: Read and write</code>
+                </div>
+              )}
+              <label className="mc-field-label" htmlFor="gh-repo">{t.ghRepo}</label>
+              <input id="gh-repo" className="mc-field" dir="ltr" value={gh.repo} placeholder={GITHUB_REPO}
+                onChange={e => setGh(g => ({ ...g, repo: e.target.value.trim() }))} />
+              <label className="mc-field-label" htmlFor="gh-branch">{t.ghBranch}</label>
+              <input id="gh-branch" className="mc-field" dir="ltr" value={gh.branch}
+                onChange={e => setGh(g => ({ ...g, branch: e.target.value.trim() || 'main' }))} />
+              <button type="button" className="mc-btn wide" disabled={ghBusy} onClick={() => void loadRepos()}>
+                {ghBusy ? t.ghLoadingRepos : t.ghLoadRepos}
+              </button>
+              {ghRepos.length > 0 && (
+                <ul className="mc-ghrepos">
+                  {ghRepos.map(r => (
+                    <li key={r.full_name}>
+                      <button type="button" className={r.full_name === gh.repo ? 'on' : ''} onClick={() => setGh(g => ({ ...g, repo: r.full_name, branch: r.branch || 'main' }))}>
+                        <span dir="ltr">{r.full_name}</span>{r.private ? <small> · private</small> : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </>
+          )}
           <h3 className="mc-set-title">{t.about}</h3>
           <div className="mc-about-row"><img src={logo} alt="" /><div><b>{APP_NAME}</b><div className="mc-muted">{t.version(CURRENT_BUILD)}</div></div></div>
           <p className="mc-muted">{unlimited ? t.aboutTextUnlimited(models.length) : t.aboutText(models.length, dailyLimit)}</p>

@@ -110,3 +110,16 @@ export function saveUser(user: Account | null): void {
     else localStorage.removeItem(K_USER)
   } catch { /* storage full or blocked */ }
 }
+
+// --- GitHub connector settings -----------------------------------------------
+const K_GH = 'mc_gh_v1'
+export interface GhPref { on: boolean; repo: string; branch: string }
+export function loadGh(): GhPref {
+  const v = read<Partial<GhPref>>(K_GH, {})
+  return {
+    on: !!v.on,
+    repo: typeof v.repo === 'string' ? v.repo : '',
+    branch: typeof v.branch === 'string' && v.branch ? v.branch : 'main',
+  }
+}
+export const saveGh = (g: GhPref) => { write(K_GH, g) }

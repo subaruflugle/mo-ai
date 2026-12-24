@@ -1,6 +1,19 @@
 export interface ModelInfo { id: string; label: string; maker: string; desc?: string; vision?: boolean }
 export type Msg = { role: 'user' | 'assistant'; content: string; images?: string[] }
 
+/** One thing the GitHub connector did in a turn. */
+export interface GhStep {
+  tool: 'list' | 'read' | 'write'
+  path: string
+  ok: boolean
+  /** commit page, after a write */
+  url?: string
+}
+
+export interface GhRepo { full_name: string; private?: boolean; branch?: string }
+
+export interface GhStatus { configured: boolean; ok?: boolean; login?: string; error?: string }
+
 export interface Draft {
   status: 'loading' | 'done' | 'error'
   text?: string
@@ -21,6 +34,8 @@ export interface Answer {
   by?: string[]
   /** generated pictures, one per image model (data URLs); not persisted */
   images?: { id: string; src: string; prompt?: string }[]
+  /** what the GitHub connector did, when the turn ran with it */
+  steps?: GhStep[]
 }
 
 export interface Turn {
@@ -33,6 +48,10 @@ export interface Turn {
   images?: string[]
   /** 'image' = the user asked to generate a picture */
   kind?: 'image'
+  /** the turn ran through the GitHub connector */
+  gh?: boolean
+  /** repository the connector worked on */
+  repo?: string
 }
 
 export interface Conversation {

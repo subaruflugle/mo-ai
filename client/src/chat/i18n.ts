@@ -61,6 +61,18 @@ const ar = {
   limitAccount: (n: number) => `حد ${n} رسالة يوميًا`, unlimitedPill: 'رسائل وصور بلا حدود للأدمن',
   unlimitedShort: 'بلا حدود', sessionExpired: 'انتهت الجلسة. سجّل الدخول تاني.',
   aboutTextUnlimited: (m: number) => `${m} نماذج. حساب الأدمن بلا حدود في الرسائل والصور. العدّاد يتصفّر 2:00 صباحًا بتوقيت القاهرة.`,
+  ghMode: 'موصل جيت هاب', ghOn: (r: string) => `موصل جيت هاب شغال على ${r}`, ghOff: 'موصل جيت هاب اتقفل',
+  ghPlaceholder: 'اطلب تعديل في ملفاتك… مثال: عدّل عنوان التطبيق في app.config.json',
+  ghTitle: 'الموصلات', ghRepo: 'المستودع', ghBranch: 'الفرع', ghChange: 'تغيير',
+  ghConnected: (l: string) => `متصل بحساب جيت هاب: ${l}`, ghNoToken: 'التوكن مش مضبوط على السيرفر بعد.',
+  ghTokenHow: 'ضيف السر ده مرة واحدة من لوحة كلاودفلير:',
+  ghBadToken: 'التوكن موجود بس جيت هاب رفضه. اعمل واحد جديد أو صلّح صلاحياته.',
+  ghLoadRepos: 'اعرض ريبوهاتي', ghLoadingRepos: 'جارٍ التحميل…', ghReposFailed: 'تعذّر جلب الريبوهات.', ghReposEmpty: 'مفيش ريبوهات ظاهرة للتوكن.',
+  ghRead: 'قرأ', ghListed: 'عرض', ghWrote: 'كتب', ghCommit: 'الكوميت', ghFailed: 'فشل',
+  ghSoonHint: 'باقي الموصلات جاية في تحديثات بعد كده.',
+  connGithub: 'جيت هاب', connCloudflare: 'كلاودفلير: نشر ولوجات', connWeb: 'بحث في الويب',
+  connDrive: 'جوجل درايف', connGmail: 'جيميل', connCalendar: 'التقويم', connImages: 'الصور',
+  connReady: 'شغال', connSoon: 'قريبًا',
 }
 
 const en: typeof ar = {
@@ -124,6 +136,18 @@ const en: typeof ar = {
   limitAccount: (n) => `${n} messages per day`, unlimitedPill: 'Unlimited messages and images for admin',
   unlimitedShort: 'Unlimited', sessionExpired: 'Session ended. Sign in again.',
   aboutTextUnlimited: (m) => `${m} models. The admin account has no message or image limit. The counter resets at 2:00 AM Cairo time.`,
+  ghMode: 'GitHub connector', ghOn: (r) => `GitHub connector on: ${r}`, ghOff: 'GitHub connector off',
+  ghPlaceholder: 'Ask for a change in your files… e.g. change the app name in app.config.json',
+  ghTitle: 'Connectors', ghRepo: 'Repository', ghBranch: 'Branch', ghChange: 'Change',
+  ghConnected: (l) => `Connected to GitHub as ${l}`, ghNoToken: 'No token on the server yet.',
+  ghTokenHow: 'Add this secret once in the Cloudflare dashboard:',
+  ghBadToken: 'The token is set but GitHub rejected it. Create a new one or fix its permissions.',
+  ghLoadRepos: 'Show my repositories', ghLoadingRepos: 'Loading…', ghReposFailed: "Couldn't load the repositories.", ghReposEmpty: 'The token sees no repositories.',
+  ghRead: 'read', ghListed: 'listed', ghWrote: 'wrote', ghCommit: 'commit', ghFailed: 'failed',
+  ghSoonHint: 'The other connectors arrive in later updates.',
+  connGithub: 'GitHub', connCloudflare: 'Cloudflare: deploy and logs', connWeb: 'Web search',
+  connDrive: 'Google Drive', connGmail: 'Gmail', connCalendar: 'Calendar', connImages: 'Images',
+  connReady: 'On', connSoon: 'Soon',
 }
 
 export type Strings = typeof ar
