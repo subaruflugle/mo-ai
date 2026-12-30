@@ -75,6 +75,16 @@ const MAX_IMAGES = 4;
 const MAX_IMAGE_CHARS = 2500000; // per attached picture (data URL)
 
 const MESSAGE_LIMIT = 1000;      // messages per account per UTC day (the admin account has no limit)
+// Accounts that drive a phone (التحكم): one call per screen step, so a session needs far more than a chat.
+// Everyone else keeps MESSAGE_LIMIT. The real ceiling is Cloudflare's Workers AI allowance (10,000
+// Neurons/day on the free plan), which stops the requests before this number does.
+const CONTROL_USERNAMES = new Set(['tahakom']);
+const CONTROL_LIMIT = 2000;      // messages per control account per UTC day
+function limitFor(user) {
+  if (!user) return MESSAGE_LIMIT;
+  const name = String(user.username || '').toLowerCase();
+  return CONTROL_USERNAMES.has(name) ? CONTROL_LIMIT : MESSAGE_LIMIT;
+}
 const IP_DAILY_LIMIT = 3000;     // anti-abuse ceiling per network address per day (shared mobile networks)
 const MAX_MESSAGES = 20;
 const MAX_CHARS = 90000;         // whole request (a 5000-word message plus history)
@@ -294,7 +304,7 @@ async function handleSignup(request, env) {
     return json({ error: 'اسم المستخدم مستخدم بالفعل.', code: 'username' }, 409);
   }
   const token = await createSession(env, username, false);
-  return json({ token: token, user: { username: username, admin: false, limit: MESSAGE_LIMIT } });
+  return json({ token: token, user: { username: username, admin: false, limit: limitFor({ username: username }) } });
 }
 
 async function handleLogin(request, env) {
@@ -317,7 +327,7 @@ async function handleLogin(request, env) {
   const digest = await hashPassword(password, row.salt);
   if (!sameSecret(digest, row.hash)) return bad;
   const token = await createSession(env, row.username, false);
-  return json({ token: token, user: { username: row.username, admin: false, limit: MESSAGE_LIMIT } });
+  return json({ token: token, user: { username: row.username, admin: false, limit: limitFor(row) } });
 }
 
 // Atomically counts one message. Returns the new count, or null when the limit was already reached.
@@ -350,7 +360,7 @@ async function beginTurn(env, user, turnId) {
   const created = !!(ins && ins.meta && ins.meta.changes);
   if (user.admin) return { ok: true, turn: turn, count: 0, unlimited: true };
   if (!created) return { ok: true, turn: turn, count: await countOf(env, user.username, '*') };
-  const count = await consume(env, user.username, '*', MESSAGE_LIMIT);
+  const count = await consume(env, user.username, '*', limitFor(user));
   if (count === null) {
     await env.DB.prepare('DELETE FROM turns WHERE username = ?1 AND turn = ?2').bind(user.username, turn).run();
     return { ok: false, turn: turn };
@@ -370,7 +380,7 @@ async function handleUsage(request, env, user) {
   const images = await countOf(env, user.username, '@image');
   const stt = await countOf(env, user.username, '@stt');
   return json({
-    limit: MESSAGE_LIMIT,
+    limit: limitFor(user),
     unlimited: !!user.admin,
     used: { '*': used },
     extra: { image: IMG_LIMIT, stt: STT_LIMIT },
@@ -458,7 +468,7 @@ async function handleChat(request, env, ctx, user) {
   if (!quota.ok) {
     if (!user.admin) await refund(env, ipKey, '*');
     const retry = secondsUntilUtcMidnight();
-    return json({ error: 'وصلت للحد اليومي (' + MESSAGE_LIMIT + ' رسالة).', code: 'limit', retryAfter: retry, remaining: 0, limit: MESSAGE_LIMIT }, 429, retry);
+    return json({ error: 'وصلت للحد اليومي (' + limitFor(user) + ' رسالة).', code: 'limit', retryAfter: retry, remaining: 0, limit: limitFor(user) }, 429, retry);
   }
 
   // Housekeeping: now and then drop rows older than three days.
@@ -480,8 +490,8 @@ async function handleChat(request, env, ctx, user) {
       model: model.id,
       answer: drawn.text,
       ms: Date.now() - started,
-      remaining: user.admin ? null : Math.max(0, MESSAGE_LIMIT - quota.count),
-      limit: MESSAGE_LIMIT,
+      remaining: user.admin ? null : Math.max(0, limitFor(user) - quota.count),
+      limit: limitFor(user),
       unlimited: !!user.admin,
     };
     if (drawn.images.length) out.images = drawn.images;
@@ -1504,7 +1514,7 @@ async function handleGhAgent(request, env, ctx, user) {
   const quota = await beginTurn(env, user, body.turn);
   if (!quota.ok) {
     const retry = secondsUntilUtcMidnight();
-    return json({ error: 'وصلت للحد اليومي (' + MESSAGE_LIMIT + ' رسالة).', code: 'limit', retryAfter: retry, remaining: 0, limit: MESSAGE_LIMIT }, 429, retry);
+    return json({ error: 'وصلت للحد اليومي (' + limitFor(user) + ' رسالة).', code: 'limit', retryAfter: retry, remaining: 0, limit: limitFor(user) }, 429, retry);
   }
 
   const started = Date.now();
@@ -1536,8 +1546,8 @@ async function handleGhAgent(request, env, ctx, user) {
           repo: repo,
           branch: branch,
           ms: Date.now() - started,
-          remaining: user.admin ? null : Math.max(0, MESSAGE_LIMIT - quota.count),
-          limit: MESSAGE_LIMIT,
+          remaining: user.admin ? null : Math.max(0, limitFor(user) - quota.count),
+          limit: limitFor(user),
           unlimited: !!user.admin,
         });
       }
@@ -1569,8 +1579,8 @@ async function handleGhAgent(request, env, ctx, user) {
     reconnect: !!budget.unauthorized,
     needScope: budget.needScope || null,
     ms: Date.now() - started,
-    remaining: user.admin ? null : Math.max(0, MESSAGE_LIMIT - quota.count),
-    limit: MESSAGE_LIMIT,
+    remaining: user.admin ? null : Math.max(0, limitFor(user) - quota.count),
+    limit: limitFor(user),
     unlimited: !!user.admin,
   });
 }
@@ -1632,7 +1642,7 @@ export default {
         const user = await authUser(request, env);
         if (!user) return json(NO_AUTH, 401);
         if (url.pathname === '/api/auth/me' && request.method === 'GET') {
-          return json({ user: { username: user.username, admin: !!user.admin }, limit: MESSAGE_LIMIT });
+          return json({ user: { username: user.username, admin: !!user.admin }, limit: limitFor(user) });
         }
         if (url.pathname === '/api/auth/logout' && request.method === 'POST') {
           const header = (request.headers.get('authorization') || '').trim();
