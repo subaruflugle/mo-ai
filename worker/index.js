@@ -7,6 +7,10 @@
 //   GET  /api/usage        (Bearer)                      -> today's usage
 //   POST /api/chat         (Bearer) { model, messages, turn } -> { answer, images?, ms, remaining, limit }
 //   POST /api/transcribe   (Bearer) { audio, lang }      -> { text }
+//   POST /api/tts          (Bearer) { text, lang }       -> { audio }  MeloTTS; no Arabic voice
+//   POST /api/search       (Bearer) { q, limit }         -> { results } (TAVILY_KEY/BRAVE_KEY, else Wikipedia)
+//   POST /api/read         (Bearer) { url }              -> { text }  free reader, no key
+//   POST /api/app/session  { device }                     -> { token, user }  the app's own account, no login
 //   POST /api/image        (Bearer) { prompt, model }    -> { image }
 //   POST /api/image/edit   (Bearer) { image, prompt, width, height } -> { image, model }
 //                          The picture itself is edited (image-to-image), not redrawn from a description.
@@ -69,6 +73,13 @@ const EDIT_MAX_INPUT = 512;       // the model takes input pictures under 512x51
 const EDIT_KEEP = ' Keep everything else in the picture exactly as it is: the same person, the same face, the same pose, the same framing, the same background, and the same colours everywhere the change does not touch. Do not add, remove or restyle anything else.';
 const PROMPT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const STT_LIMIT = 60;            // voice transcriptions per account per day
+const TTS_LIMIT = 100;           // spoken replies per account per day (Aura is ~1.4k neurons per 1k chars)
+const SEARCH_LIMIT = 200;        // web searches per account per day
+const READ_LIMIT = 100;          // pages read per account per day
+const APP_SIGNUPS_PER_IP = 2;    // new app accounts one network can create per day
+const APP_SIGNUPS_PER_DAY = 25;  // new app accounts this Worker creates per day
+// MeloTTS was deprecated on 2026-11-20; Deepgram Aura is what is left, and it speaks English and Spanish only.
+const TTS_MODELS = { en: '@cf/deepgram/aura-1', es: '@cf/deepgram/aura-2-es' };
 const IMG_LIMIT = 20;            // generated images per account per day
 const MAX_AUDIO_B64 = 4000000;   // about 3 MB of audio
 const MAX_IMAGES = 4;
@@ -83,7 +94,7 @@ const CONTROL_LIMIT = 2000;      // messages per control account per UTC day
 function limitFor(user) {
   if (!user) return MESSAGE_LIMIT;
   const name = String(user.username || '').toLowerCase();
-  return CONTROL_USERNAMES.has(name) ? CONTROL_LIMIT : MESSAGE_LIMIT;
+  return (CONTROL_USERNAMES.has(name) || name.indexOf('app-') === 0) ? CONTROL_LIMIT : MESSAGE_LIMIT;
 }
 const IP_DAILY_LIMIT = 3000;     // anti-abuse ceiling per network address per day (shared mobile networks)
 const MAX_MESSAGES = 20;
@@ -505,6 +516,24 @@ async function handleChat(request, env, ctx, user) {
   }
 }
 
+// Turns a page's HTML into readable text without any third party service.
+function htmlToText(html) {
+  return String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t\r\f\v]+/g, ' ')
+    .replace(/\n\s*\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
 function toBase64(buf) {
   const bytes = new Uint8Array(buf);
   let bin = '';
@@ -641,6 +670,143 @@ async function handleTranscribe(request, env, ctx, user) {
   } catch (e) {
     if (!user.admin) { await refund(env, user.username, g.kind); await refund(env, q.ipKey, '*'); }
     return json({ error: 'تعذّر تحويل الصوت إلى نص. حاول مرة أخرى.', code: 'error' }, 502);
+  }
+}
+
+// The app has no login screen and no key: it sends a random device id it made once, and gets its own
+// account back. The account has no password, so nobody can sign in as it, and it never expires.
+async function handleAppSession(request, env) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  if (waitSeconds(ip)) return json({ error: 'طلبات كثيرة خلال دقيقة.', code: 'rate' }, 429);
+  let body;
+  try { body = await request.json(); } catch (e) { return json({ error: 'تعذّر قراءة الطلب.' }, 400); }
+  const device = String(body.device || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (device.length < 12 || device.length > 40) return json({ error: 'معرّف الجهاز غير صالح.' }, 400);
+  const username = 'app-' + device.slice(0, 16);
+  await ensureSchema(env);
+  const row = await env.DB.prepare('SELECT username FROM users WHERE username = ?1').bind(username).first();
+  if (!row) {
+    const ipKey = 'ip:' + (await sha(ip));
+    if ((await consume(env, ipKey, '@signup', APP_SIGNUPS_PER_IP)) === null) {
+      return json({ error: 'حسابات كثيرة من الشبكة دي النهاردة.', code: 'limit' }, 429);
+    }
+    if ((await consume(env, 'app', '@signup', APP_SIGNUPS_PER_DAY)) === null) {
+      return json({ error: 'الخدمة وصلت لحد الحسابات الجديدة النهاردة. جرّب بكرة.', code: 'limit' }, 429);
+    }
+    await env.DB.prepare('INSERT OR IGNORE INTO users (username, name, salt, hash, created) VALUES (?1, ?2, ?3, ?4, ?5)')
+      .bind(username, username, 'app', 'app-account-no-password', new Date().toISOString()).run();
+  }
+  const token = await createSession(env, username, false);
+  return json({ token: token, user: { username: username, admin: false, limit: limitFor({ username: username }) } });
+}
+
+// Reads one page as text, through the free reader at r.jina.ai, so the app can look something up
+// without any provider key.
+async function handleRead(request, env, user) {
+  const g = await guard(request, env, user, '@read', READ_LIMIT);
+  if (g.res) return g.res;
+  const url = typeof g.body.url === 'string' ? g.body.url.trim() : '';
+  if (!/^https?:\/\//i.test(url) || url.length > 500) return json({ error: 'اكتب رابط صفحة يبدأ بـhttp.' }, 400);
+  const q = await takeQuota(env, user, g);
+  if (q.res) return q.res;
+  try {
+    const res = await withTimeout(fetch(url, {
+      headers: {
+        'accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+        'user-agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+      },
+    }), 30000);
+    const raw = await res.text();
+    const text = htmlToText(raw).slice(0, 20000);
+    if (!text.trim()) throw new Error('empty');
+    return json({ url: url, text: text, remaining: user.admin ? null : READ_LIMIT - q.count, limit: READ_LIMIT, unlimited: !!user.admin });
+  } catch (e) {
+    if (!user.admin) { await refund(env, user.username, g.kind); await refund(env, q.ipKey, '*'); }
+    return json({ error: 'تعذّر قراءة الصفحة. حاول مرة أخرى.', code: 'error' }, 502);
+  }
+}
+
+// Spoken replies. Workers AI has MeloTTS only, which has no Arabic voice, so Arabic is refused and
+// the client keeps using the phone's own voice.
+async function handleTts(request, env, ctx, user) {
+  const g = await guard(request, env, user, '@tts', TTS_LIMIT);
+  if (g.res) return g.res;
+  const text = typeof g.body.text === 'string' ? g.body.text.trim() : '';
+  if (!text || text.length > 1200) return json({ error: 'اكتب نصًا (حتى 1200 حرف).' }, 400);
+  const lang = String(g.body.lang || 'en').toLowerCase().slice(0, 2);
+  if (lang === 'ar') return json({ error: 'مفيش صوت عربي على Workers AI. استخدم صوت الجهاز.', code: 'nolanguage' }, 501);
+  const ttsModel = TTS_MODELS[lang];
+  if (!ttsModel) return json({ error: 'اللغة دي مش مدعومة في الصوت.', code: 'nolanguage' }, 501);
+  const q = await takeQuota(env, user, g);
+  if (q.res) return q.res;
+  try {
+    const out = await withTimeout(env.AI.run(ttsModel, { text: text }), 60000);
+    // Aura answers with raw audio bytes, not JSON: imageFromOutput pulls the bytes out of either shape.
+    const b64 = await imageFromOutput(out);
+    if (!b64) throw new Error('empty');
+    return json({ audio: 'data:audio/mpeg;base64,' + b64, lang: lang, remaining: user.admin ? null : TTS_LIMIT - q.count, limit: TTS_LIMIT, unlimited: !!user.admin });
+  } catch (e) {
+    if (!user.admin) { await refund(env, user.username, g.kind); await refund(env, q.ipKey, '*'); }
+    return json({ error: 'تعذّر توليد الصوت. حاول مرة أخرى.', code: 'error' }, 502);
+  }
+}
+
+// Web search. Cloudflare has no search product, so this rides a free search API when one is set as a
+// Worker secret: TAVILY_KEY (1,000 free a month) or BRAVE_KEY (2,000 free a month).
+async function handleSearch(request, env, user) {
+  const g = await guard(request, env, user, '@search', SEARCH_LIMIT);
+  if (g.res) return g.res;
+  const q = typeof g.body.q === 'string' ? g.body.q.trim() : '';
+  if (!q || q.length > 400) return json({ error: 'اكتب كلمة البحث (حتى 400 حرف).' }, 400);
+  const limit = Math.min(Math.max(parseInt(g.body.limit, 10) || 5, 1), 10);
+  const tavily = env.TAVILY_KEY;
+  const brave = env.BRAVE_KEY;
+  const q2 = await takeQuota(env, user, g);
+  if (q2.res) return q2.res;
+  try {
+    let results = [];
+    let engine = '';
+    if (tavily) {
+      engine = 'tavily';
+      const res = await withTimeout(fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + tavily },
+        body: JSON.stringify({ query: q, max_results: limit, search_depth: 'basic', include_answer: false }),
+      }), 30000);
+      const data = await res.json();
+      results = (data.results || []).map(function (r) {
+        return { title: String(r.title || ''), url: String(r.url || ''), snippet: String(r.content || '').slice(0, 600) };
+      });
+    } else if (!tavily && !brave) {
+      // No key anywhere: Wikipedia answers without an account, in Arabic or English.
+      engine = 'wikipedia';
+      const lang = /[\u0600-\u06FF]/.test(q) ? 'ar' : 'en';
+      const res = await withTimeout(fetch('https://' + lang + '.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=' + limit + '&srsearch=' + encodeURIComponent(q), { headers: { 'accept': 'application/json', 'user-agent': 'TahakomApp/1.0 (https://github.com/subaruflugle/remote-control)' } }), 20000);
+      const data = await res.json();
+      results = (((data.query || {}).search) || []).map(function (r) {
+        const title = String(r.title || '');
+        return {
+          title: title,
+          url: 'https://' + lang + '.wikipedia.org/wiki/' + encodeURIComponent(title.replace(/ /g, '_')),
+          snippet: String(r.snippet || '').replace(/<[^>]+>/g, '').slice(0, 400),
+        };
+      });
+    } else {
+      engine = 'brave';
+      const res = await withTimeout(fetch('https://api.search.brave.com/res/v1/web/search?q=' + encodeURIComponent(q) + '&count=' + limit, {
+        headers: { 'accept': 'application/json', 'x-subscription-token': brave },
+      }), 30000);
+      const data = await res.json();
+      const items = (data.web && data.web.results) || [];
+      results = items.map(function (r) {
+        return { title: String(r.title || ''), url: String(r.url || ''), snippet: String(r.description || '').replace(/<[^>]+>/g, '').slice(0, 600) };
+      });
+    }
+    if (!results.length) throw new Error('empty');
+    return json({ query: q, engine: engine, results: results, remaining: user.admin ? null : SEARCH_LIMIT - q2.count, limit: SEARCH_LIMIT, unlimited: !!user.admin });
+  } catch (e) {
+    if (!user.admin) { await refund(env, user.username, g.kind); await refund(env, q2.ipKey, '*'); }
+    return json({ error: 'تعذّر البحث الآن. حاول مرة أخرى.', code: 'error' }, 502);
   }
 }
 
@@ -1626,13 +1792,14 @@ export default {
     try {
       // Public: the model list and the account endpoints.
       if (url.pathname === '/api/models' && request.method === 'GET') {
-        return json({ models: MODELS, imageModels: IMAGE_MODELS.map(function (m) { return { id: m.id, label: m.label, maker: m.maker, desc: m.desc }; }), dailyLimit: MESSAGE_LIMIT, imageLimit: IMG_LIMIT, unlimitedForAdmin: true });
+        return json({ models: MODELS, imageModels: IMAGE_MODELS.map(function (m) { return { id: m.id, label: m.label, maker: m.maker, desc: m.desc }; }), dailyLimit: MESSAGE_LIMIT, imageLimit: IMG_LIMIT, unlimitedForAdmin: true, capabilities: { vision: true, image: true, transcribe: true, tts: true, ttsArabic: false, search: true, searchEngine: env.TAVILY_KEY ? 'tavily' : (env.BRAVE_KEY ? 'brave' : 'wikipedia'), read: true } });
       }
       // GitHub OAuth: the browser navigates here without a session; the state value carries the account.
       if (url.pathname === '/api/github/diag' && request.method === 'GET') { await ensureSchema(env); return await handleGhDiag(request, env); }
       if (url.pathname === '/api/github/start' && request.method === 'GET') { await ensureSchema(env); return await handleGhStart(request, env); }
       if (url.pathname === '/api/github/callback' && request.method === 'GET') { await ensureSchema(env); return await handleGhCallback(request, env); }
       if (url.pathname === '/api/auth/signup' && request.method === 'POST') { await ensureSchema(env); return await handleSignup(request, env); }
+      if (url.pathname === '/api/app/session' && request.method === 'POST') return await handleAppSession(request, env);
       if (url.pathname === '/api/auth/login' && request.method === 'POST') { await ensureSchema(env); return await handleLogin(request, env); }
       if (url.pathname === '/') return new Response('ok', { headers: CORS });
 
@@ -1653,6 +1820,9 @@ export default {
         if (url.pathname === '/api/usage' && request.method === 'GET') return await handleUsage(request, env, user);
         if (url.pathname === '/api/chat' && request.method === 'POST') return await handleChat(request, env, ctx, user);
         if (url.pathname === '/api/transcribe' && request.method === 'POST') return await handleTranscribe(request, env, ctx, user);
+        if (url.pathname === '/api/tts' && request.method === 'POST') return await handleTts(request, env, ctx, user);
+        if (url.pathname === '/api/search' && request.method === 'POST') return await handleSearch(request, env, user);
+        if (url.pathname === '/api/read' && request.method === 'POST') return await handleRead(request, env, user);
         if (url.pathname === '/api/image' && request.method === 'POST') return await handleImage(request, env, ctx, user);
         if (url.pathname === '/api/image/edit' && request.method === 'POST') return await handleImageEdit(request, env, ctx, user);
         if (url.pathname === '/api/github/status' && request.method === 'GET') return await handleGhStatus(request, env, user);
